@@ -20,7 +20,6 @@ import {
 import {
   apiFetch,
   AttemptOut,
-  CourseAccordionDetail,
   ProblemDetailOut,
   ProblemListItem,
 } from "@/lib/api";
@@ -97,35 +96,38 @@ export default function PracticeArenaPage() {
     setLoading(true);
     setError(null);
     try {
-      const [prob, hist, courseData] = await Promise.all([
+      const [prob, hist] = await Promise.all([
         apiFetch<ProblemDetailOut>(
           `/api/problems/${problemId}?lazy_ocr=true&simulate_days=${simulateDays}`
         ),
         apiFetch<AttemptOut[]>(`/api/grading/attempts?problem_id=${problemId}`).catch(
           () => []
         ),
-        apiFetch<CourseAccordionDetail>(
-          `/api/courses/${courseId}?simulate_days=${simulateDays}`
-        ).catch(() => null),
       ]);
       setProblem(prob);
       setAttempts(hist);
       setActiveSeconds(prob.active_seconds || 0);
-
-      if (courseData && prob.subtopic_id) {
-        const matchSub = courseData.topics
-          .flatMap((t) => t.subtopics)
-          .find((s) => s.id === prob.subtopic_id);
-        setSubtopicProblems(matchSub?.problems || []);
-      } else {
-        setSubtopicProblems([]);
-      }
+      setSubtopicProblems(prob.subtopic_problems || []);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load problem");
     } finally {
       setLoading(false);
     }
-  }, [courseId, problemId, simulateDays]);
+  }, [problemId, simulateDays]);
+
+  const refreshProblemSilent = useCallback(async () => {
+    if (!problemId || Number.isNaN(problemId)) return null;
+    try {
+      const prob = await apiFetch<ProblemDetailOut>(
+        `/api/problems/${problemId}?lazy_ocr=false&simulate_days=${simulateDays}`
+      );
+      setProblem(prob);
+      setSubtopicProblems(prob.subtopic_problems || []);
+      return prob;
+    } catch {
+      return null;
+    }
+  }, [problemId, simulateDays]);
 
   useEffect(() => {
     prefetchFiredRef.current = null;
@@ -184,13 +186,33 @@ export default function PracticeArenaPage() {
     try {
       setRunningStage("agent2");
       await apiFetch(`/api/problems/${problem.id}/prefetch`, { method: "POST" });
-      await Promise.all([loadProblem(), refreshUsage()]);
+      await Promise.all([refreshProblemSilent(), refreshUsage()]);
     } catch {
       // silent background prefetch failure; submit will still trigger Agent 2
     } finally {
       setRunningStage("idle");
     }
-  }, [problem, loadProblem, refreshUsage]);
+  }, [problem, refreshProblemSilent, refreshUsage]);
+
+  // Silent background polling while async local OCR finishes on pending crop
+  useEffect(() => {
+    if (!problem || problem.ocr_status !== "pending") return;
+    let cancelled = false;
+    let attemptsCount = 0;
+    const interval = setInterval(async () => {
+      if (cancelled) return;
+      attemptsCount += 1;
+      const updated = await refreshProblemSilent();
+      if (cancelled) return;
+      if ((updated && updated.ocr_status !== "pending") || attemptsCount >= 15) {
+        clearInterval(interval);
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [problem?.id, problem?.ocr_status, refreshProblemSilent]);
 
   // 15-second dwell trigger for blind Agent 2 prefetch
   useEffect(() => {
@@ -402,6 +424,13 @@ export default function PracticeArenaPage() {
           <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">
             {problem.title}
           </h1>
+
+          {problem.ocr_status === "pending" && (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>Transcribing image with local OCR...</span>
+            </div>
+          )}
 
           <div className="text-sm text-slate-800 dark:text-slate-200">
             <MathRenderer content={problem.problem_markdown} />

@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"kognity-backend/internal/config"
 	"kognity-backend/internal/llm"
@@ -13,24 +15,55 @@ import (
 
 type Server struct {
 	DB        *sql.DB
+	ReadDB    *sql.DB
 	Cfg       *config.Settings
 	SymPy     *workers.WarmSymPyWorker
 	PDFHelper *workers.PDFHelper
 	Router    llm.Generator
 	Mux       *http.ServeMux
+
+	ocrMu       sync.Mutex
+	ocrInFlight map[int]bool
 }
 
 func NewServer(db *sql.DB, cfg *config.Settings, sympy *workers.WarmSymPyWorker, pdfHelper *workers.PDFHelper, router llm.Generator) *Server {
 	s := &Server{
-		DB:        db,
-		Cfg:       cfg,
-		SymPy:     sympy,
-		PDFHelper: pdfHelper,
-		Router:    router,
-		Mux:       http.NewServeMux(),
+		DB:          db,
+		Cfg:         cfg,
+		SymPy:       sympy,
+		PDFHelper:   pdfHelper,
+		Router:      router,
+		Mux:         http.NewServeMux(),
+		ocrInFlight: make(map[int]bool),
 	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) readConn() *sql.DB {
+	if s.ReadDB != nil {
+		return s.ReadDB
+	}
+	return s.DB
+}
+
+func (s *Server) triggerOCRAsync(problemID int) {
+	s.ocrMu.Lock()
+	if s.ocrInFlight[problemID] {
+		s.ocrMu.Unlock()
+		return
+	}
+	s.ocrInFlight[problemID] = true
+	s.ocrMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.ocrMu.Lock()
+			delete(s.ocrInFlight, problemID)
+			s.ocrMu.Unlock()
+		}()
+		_, _, _ = llm.ConvertProblemCropLocalOCR(context.Background(), s.DB, s.Cfg, problemID, false)
+	}()
 }
 
 func (s *Server) Handler() http.Handler {

@@ -162,6 +162,7 @@ export interface ProblemDetailOut {
   assigned_readings: AssignedReadingOut[];
   prev_problem_id: number | null;
   next_problem_id: number | null;
+  subtopic_problems: ProblemListItem[];
   revealed_steps: Array<{ index: number; title: string; content_markdown: string }>;
 }
 

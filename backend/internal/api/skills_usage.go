@@ -117,7 +117,7 @@ func (s *Server) handleSocraticHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid course_id")
 		return
 	}
-	rows, err := s.DB.Query(`
+	rows, err := s.readConn().Query(`
 		SELECT id, course_id, subtopic_id, problem_id, role, content_markdown,
 		       citations_json, flagged_kc_slugs_json, cost_usd, created_at
 		FROM socratic_messages WHERE course_id = ? ORDER BY id ASC LIMIT 60
@@ -157,7 +157,7 @@ func (s *Server) handleSocraticHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUsageSummary(w http.ResponseWriter, _ *http.Request) {
-	rows, err := s.DB.Query(`
+	rows, err := s.readConn().Query(`
 		SELECT id, task_type, model, tier, thinking_level, input_tokens, cached_input_tokens,
 		       output_tokens, thinking_tokens, cost_usd, latency_ms, created_at
 		FROM api_usage_ledger ORDER BY id DESC

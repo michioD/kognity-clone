@@ -120,12 +120,12 @@ func (s *Server) handleListAttempts(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if pidRaw != "" {
 		pid, _ := strconv.Atoi(pidRaw)
-		rows, err = s.DB.Query("SELECT id, problem_id, variant_id FROM attempts WHERE problem_id = ? ORDER BY id DESC LIMIT 50", pid)
+		rows, err = s.readConn().Query("SELECT id, problem_id, variant_id FROM attempts WHERE problem_id = ? ORDER BY id DESC LIMIT 50", pid)
 	} else if cidRaw != "" {
 		cid, _ := strconv.Atoi(cidRaw)
-		rows, err = s.DB.Query("SELECT id, problem_id, variant_id FROM attempts WHERE course_id = ? ORDER BY id DESC LIMIT 50", cid)
+		rows, err = s.readConn().Query("SELECT id, problem_id, variant_id FROM attempts WHERE course_id = ? ORDER BY id DESC LIMIT 50", cid)
 	} else {
-		rows, err = s.DB.Query("SELECT id, problem_id, variant_id FROM attempts ORDER BY id DESC LIMIT 50")
+		rows, err = s.readConn().Query("SELECT id, problem_id, variant_id FROM attempts ORDER BY id DESC LIMIT 50")
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -144,8 +144,8 @@ func (s *Server) handleListAttempts(w http.ResponseWriter, r *http.Request) {
 
 	out := []models.AttemptOut{}
 	for _, p := range list {
-		ref, _ := grading.LoadReferenceRow(s.DB, p.pid, p.vid)
-		if att, err := grading.LoadAttemptOut(s.DB, int64(p.aid), ref); err == nil {
+		ref, _ := grading.LoadReferenceRow(s.readConn(), p.pid, p.vid)
+		if att, err := grading.LoadAttemptOut(s.readConn(), int64(p.aid), ref); err == nil {
 			out = append(out, att)
 		}
 	}

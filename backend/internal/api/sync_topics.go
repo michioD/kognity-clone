@@ -32,7 +32,7 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Invalid course_id")
 			return
 		}
-		rows, err = s.DB.Query(`
+		rows, err = s.readConn().Query(`
 			SELECT t.id, t.course_id, t.slug, t.title, t.description, t.order_index,
 			       COALESCE(mr.mastery_pct, 0.0), COALESCE(mr.active_seconds, 0)
 			FROM topics t
@@ -41,7 +41,7 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 			ORDER BY t.order_index ASC
 		`, cid)
 	} else {
-		rows, err = s.DB.Query(`
+		rows, err = s.readConn().Query(`
 			SELECT t.id, t.course_id, t.slug, t.title, t.description, t.order_index,
 			       COALESCE(mr.mastery_pct, 0.0), COALESCE(mr.active_seconds, 0)
 			FROM topics t
@@ -75,7 +75,7 @@ func (s *Server) handleListSubtopicKCs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid subtopic_id")
 		return
 	}
-	rows, err := s.DB.Query(`
+	rows, err := s.readConn().Query(`
 		SELECT DISTINCT kc.id, kc.course_id, kc.slug, kc.name, kc.description, kc.notation, kc.mastery_score
 		FROM knowledge_components kc
 		JOIN problem_kcs pk ON pk.kc_id = kc.id

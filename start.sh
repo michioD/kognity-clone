@@ -68,7 +68,12 @@ HOST=127.0.0.1 PORT="$BACKEND_PORT" COURSE_DIR="$COURSE_DIR" "$ROOT_DIR/backend/
 BACK_PID=$!
 
 cd "$ROOT_DIR/frontend"
-BACKEND_INTERNAL_URL="http://127.0.0.1:$BACKEND_PORT" FRONTEND_PORT="$FRONTEND_PORT" npm run dev &
+if [ "${COGNITY_DEV:-false}" = "true" ]; then
+  BACKEND_INTERNAL_URL="http://127.0.0.1:$BACKEND_PORT" FRONTEND_PORT="$FRONTEND_PORT" npm run dev &
+else
+  npm run build
+  BACKEND_INTERNAL_URL="http://127.0.0.1:$BACKEND_PORT" npx next start -H 127.0.0.1 -p "$FRONTEND_PORT" &
+fi
 FRONT_PID=$!
 
 echo "Backend (Go): http://127.0.0.1:$BACKEND_PORT"

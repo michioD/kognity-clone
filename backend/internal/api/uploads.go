@@ -124,7 +124,7 @@ func (s *Server) handleGetJobStatus(w http.ResponseWriter, r *http.Request) {
 	var id, jType, status, msg, resJSON, createdAt, updatedAt string
 	var progress float64
 	var errText sql.NullString
-	if err := s.DB.QueryRow(`
+	if err := s.readConn().QueryRow(`
 		SELECT id, job_type, status, progress, message, result_json, error, created_at, updated_at
 		FROM background_jobs WHERE id = ?
 	`, jobID).Scan(&id, &jType, &status, &progress, &msg, &resJSON, &errText, &createdAt, &updatedAt); err != nil {
@@ -155,7 +155,7 @@ func (s *Server) handleStreamJobProgress(w http.ResponseWriter, r *http.Request)
 		var id, status, msg, resJSON string
 		var progress float64
 		var errText sql.NullString
-		err := s.DB.QueryRow(`
+		err := s.readConn().QueryRow(`
 			SELECT id, status, progress, message, result_json, error
 			FROM background_jobs WHERE id = ?
 		`, jobID).Scan(&id, &status, &progress, &msg, &resJSON, &errText)

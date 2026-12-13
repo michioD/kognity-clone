@@ -205,6 +205,7 @@ type ProblemDetailOut struct {
 	AssignedReadings         []AssignedReadingOut `json:"assigned_readings"`
 	PrevProblemID            *int64               `json:"prev_problem_id"`
 	NextProblemID            *int64               `json:"next_problem_id"`
+	SubtopicProblems         []ProblemListItem    `json:"subtopic_problems"`
 	RevealedSteps            []map[string]any     `json:"revealed_steps"`
 }
 

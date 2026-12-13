@@ -1,12 +1,12 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,7 +28,7 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 	var hasFig, conq, solRev int
 	var fsrsStab float64
 
-	err := s.DB.QueryRow(`
+	err := s.readConn().QueryRow(`
 		SELECT id, course_id, topic_id, subtopic_id, source_type, title, crop_image_path,
 		       has_figure, raw_extracted_text, problem_markdown, ocr_status, chapter_notation,
 		       difficulty_tier, estimated_minutes, review_mode, difficulty_elo, exam_points,
@@ -52,7 +52,7 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 		v := topID.Int64
 		p.TopicID = &v
 		var tTitle string
-		if s.DB.QueryRow("SELECT title FROM topics WHERE id = ?", v).Scan(&tTitle) == nil {
+		if s.readConn().QueryRow("SELECT title FROM topics WHERE id = ?", v).Scan(&tTitle) == nil {
 			p.TopicTitle = &tTitle
 		}
 	}
@@ -60,11 +60,11 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 		v := subID.Int64
 		p.SubtopicID = &v
 		var sTitle string
-		if s.DB.QueryRow("SELECT title FROM subtopics WHERE id = ?", v).Scan(&sTitle) == nil {
+		if s.readConn().QueryRow("SELECT title FROM subtopics WHERE id = ?", v).Scan(&sTitle) == nil {
 			p.SubtopicTitle = &sTitle
 		}
 	}
-	_ = s.DB.QueryRow("SELECT code, title FROM courses WHERE id = ?", p.CourseID).Scan(&p.CourseCode, &p.CourseTitle)
+	_ = s.readConn().QueryRow("SELECT code, title FROM courses WHERE id = ?", p.CourseID).Scan(&p.CourseCode, &p.CourseTitle)
 
 	if cropRel.Valid && cropRel.String != "" {
 		u := "/api/uploads/" + cropRel.String
@@ -98,7 +98,7 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 	var refSym int
 	var stepsJSON string
 	p.ReferenceStatus = "NONE"
-	if s.DB.QueryRow("SELECT status, sympy_verified, steps_json FROM reference_solutions WHERE problem_id = ? AND variant_id = ?", problemID, vID).
+	if s.readConn().QueryRow("SELECT status, sympy_verified, steps_json FROM reference_solutions WHERE problem_id = ? AND variant_id = ?", problemID, vID).
 		Scan(&refStatus, &refSym, &stepsJSON) == nil {
 		p.ReferenceStatus = refStatus
 		p.ReferenceSympyVerified = refSym != 0
@@ -116,7 +116,7 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 		p.RevealedSteps = []map[string]any{}
 	}
 
-	kRows, _ := s.DB.Query(`
+	kRows, _ := s.readConn().Query(`
 		SELECT kc.id, kc.slug, kc.name, kc.description, kc.notation, kc.mastery_score, pk.role
 		FROM problem_kcs pk
 		JOIN knowledge_components kc ON kc.id = pk.kc_id
@@ -136,7 +136,7 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 		p.KeyWords = []models.KeyWordKC{}
 	}
 
-	rRows, _ := s.DB.Query(`
+	rRows, _ := s.readConn().Query(`
 		SELECT pr.id, pr.doc_id, pr.label, pr.reading_type, pr.start_page, pr.end_page, pr.start_sec, pr.end_sec, cd.relative_path
 		FROM problem_readings pr
 		JOIN course_documents cd ON cd.id = pr.doc_id
@@ -190,7 +190,7 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 		p.AssignedReadings = []models.AssignedReadingOut{}
 	}
 
-	sRows, _ := s.DB.Query(`
+	sRows, _ := s.readConn().Query(`
 		SELECT id FROM problems WHERE course_id = ?
 		ORDER BY COALESCE(subtopic_id, 0) ASC,
 		         CASE difficulty_tier WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
@@ -220,6 +220,82 @@ func (s *Server) buildProblemDetail(problemID int, simulateDays float64, variant
 		}
 	}
 
+	if p.SubtopicID != nil {
+		subRows, _ := s.readConn().Query(`
+			SELECT pr.id, pr.topic_id, pr.subtopic_id, pr.title, pr.source_type, pr.difficulty_tier,
+			       pr.estimated_minutes, pr.review_mode, pr.conquered, pr.earned_credit,
+			       pr.fsrs_stability, pr.fsrs_last_reviewed_at, pr.retest_due_at,
+			       pr.variant_clean_solves, pr.failed_attempts_current, pr.active_seconds,
+			       pr.has_figure, COALESCE(rs.status, 'NONE')
+			FROM problems pr
+			LEFT JOIN reference_solutions rs ON rs.problem_id = pr.id AND rs.variant_id = pr.active_variant_index
+			WHERE pr.course_id = ? AND pr.subtopic_id = ?
+			ORDER BY CASE pr.difficulty_tier WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, pr.id ASC
+		`, p.CourseID, *p.SubtopicID)
+		if subRows != nil {
+			for subRows.Next() {
+				var spID int
+				var spTop, spSub sql.NullInt64
+				var spTitle, spSrc, spTier, spRevMode, spRefStatus string
+				var spEst, spConq, spClean, spFail, spAct, spFig int
+				var spEarned, spStab float64
+				var spLast, spRetest sql.NullString
+				if subRows.Scan(
+					&spID, &spTop, &spSub, &spTitle, &spSrc, &spTier,
+					&spEst, &spRevMode, &spConq, &spEarned,
+					&spStab, &spLast, &spRetest,
+					&spClean, &spFail, &spAct,
+					&spFig, &spRefStatus,
+				) == nil {
+					srp := mastery.ComputeRetrievability(spStab, spLast.String, nil, simulateDays)
+					sdue, _ := grading.ShouldTriggerVariantReset(spConq != 0, spStab, spLast.String, spEarned, spRetest.String, spClean, simulateDays, nil)
+					sLbl := "Unseen"
+					if sdue {
+						sLbl = "Due for Variant Reset"
+					} else if spConq != 0 {
+						sLbl = "Conquered"
+					} else if spFail > 0 || spAct > 0 {
+						sLbl = "In Progress"
+					}
+					var tPtr, sPtr *int64
+					if spTop.Valid {
+						v := spTop.Int64
+						tPtr = &v
+					}
+					if spSub.Valid {
+						v := spSub.Int64
+						sPtr = &v
+					}
+					p.SubtopicProblems = append(p.SubtopicProblems, models.ProblemListItem{
+						ID:                    spID,
+						CourseID:              p.CourseID,
+						TopicID:               tPtr,
+						SubtopicID:            sPtr,
+						Title:                 spTitle,
+						SourceType:            spSrc,
+						DifficultyTier:        spTier,
+						EstimatedMinutes:      spEst,
+						ReviewMode:            spRevMode,
+						Conquered:             spConq != 0,
+						EarnedCredit:          spEarned,
+						Retrievability:        srp,
+						LiveMastery:           math.Round(spEarned*srp*10000) / 10000,
+						DueForVariantReset:    sdue,
+						StatusLabel:           sLbl,
+						FailedAttemptsCurrent: spFail,
+						ActiveSeconds:         spAct,
+						HasFigure:             spFig != 0,
+						ReferenceStatus:       spRefStatus,
+					})
+				}
+			}
+			_ = subRows.Close()
+		}
+	}
+	if p.SubtopicProblems == nil {
+		p.SubtopicProblems = []models.ProblemListItem{}
+	}
+
 	rp := mastery.ComputeRetrievability(fsrsStab, fsrsLast.String, nil, simulateDays)
 	p.Retrievability = rp
 	p.LiveMastery = float64(int(p.EarnedCredit*rp*10000+0.5)) / 10000.0
@@ -237,12 +313,12 @@ func (s *Server) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 	simDays := queryFloat(r, "simulate_days", 0.0, 0.0, 30.0)
 
 	var ocrStatus string
-	if err := s.DB.QueryRow("SELECT ocr_status FROM problems WHERE id = ?", pid).Scan(&ocrStatus); err != nil {
+	if err := s.readConn().QueryRow("SELECT ocr_status FROM problems WHERE id = ?", pid).Scan(&ocrStatus); err != nil {
 		writeError(w, http.StatusNotFound, "Problem not found")
 		return
 	}
 	if lazyOCR && ocrStatus == "pending" {
-		_, _, _ = llm.ConvertProblemCropLocalOCR(r.Context(), s.DB, s.Cfg, pid, false)
+		s.triggerOCRAsync(pid)
 	}
 
 	vInfo, err := grading.ActivateOrGenerateVariant(r.Context(), s.DB, s.Cfg, pid, false, simDays, s.Router)
@@ -256,10 +332,7 @@ func (s *Server) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if detail.NextProblemID != nil {
-		nextID := int(*detail.NextProblemID)
-		go func() {
-			_, _, _ = llm.ConvertProblemCropLocalOCR(context.Background(), s.DB, s.Cfg, nextID, false)
-		}()
+		s.triggerOCRAsync(int(*detail.NextProblemID))
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

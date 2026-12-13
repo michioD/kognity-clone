@@ -19,7 +19,7 @@ func (s *Server) handleGetPDFSlice(w http.ResponseWriter, r *http.Request) {
 	end := queryInt(r, "end", 10, 1, 10000)
 
 	var relPath, absPath, fType string
-	if err := s.DB.QueryRow("SELECT relative_path, abs_path, file_type FROM course_documents WHERE id = ?", docID).
+	if err := s.readConn().QueryRow("SELECT relative_path, abs_path, file_type FROM course_documents WHERE id = ?", docID).
 		Scan(&relPath, &absPath, &fType); err != nil {
 		writeError(w, http.StatusNotFound, "Document not found")
 		return
@@ -57,7 +57,7 @@ func (s *Server) handleGetPDFPagePNG(w http.ResponseWriter, r *http.Request) {
 	dpi := queryInt(r, "dpi", 150, 72, 220)
 
 	var absPath, fType string
-	if err := s.DB.QueryRow("SELECT abs_path, file_type FROM course_documents WHERE id = ?", docID).
+	if err := s.readConn().QueryRow("SELECT abs_path, file_type FROM course_documents WHERE id = ?", docID).
 		Scan(&absPath, &fType); err != nil || fType != "pdf" {
 		writeError(w, http.StatusNotFound, "PDF document not found")
 		return
@@ -84,7 +84,7 @@ func (s *Server) handleStreamMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var absPath string
-	if err := s.DB.QueryRow("SELECT abs_path FROM course_documents WHERE id = ?", docID).Scan(&absPath); err != nil {
+	if err := s.readConn().QueryRow("SELECT abs_path FROM course_documents WHERE id = ?", docID).Scan(&absPath); err != nil {
 		writeError(w, http.StatusNotFound, "Media document not found")
 		return
 	}

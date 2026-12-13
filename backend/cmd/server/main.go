@@ -67,6 +67,10 @@ func main() {
 
 	router := llm.NewRouter(cfg)
 	srv := api.NewServer(conn, cfg, sympy, pdfHelper, router)
+	if rConn, rErr := db.OpenReadDB(cfg.ResolvedDBPath()); rErr == nil {
+		defer rConn.Close()
+		srv.ReadDB = rConn
+	}
 
 	host := os.Getenv("HOST")
 	if host == "" {

@@ -29,7 +29,7 @@ func slugify(raw string) string {
 
 func (s *Server) resolveCourseRow(idOrSlug string) (id int, slug, code, title, desc, srcFolder, notation string, ok bool) {
 	if num, err := strconv.Atoi(idOrSlug); err == nil {
-		err = s.DB.QueryRow(`
+		err = s.readConn().QueryRow(`
 			SELECT id, slug, code, title, description, source_folder, notation_sheet
 			FROM courses WHERE id = ?
 		`, num).Scan(&id, &slug, &code, &title, &desc, &srcFolder, &notation)
@@ -37,7 +37,7 @@ func (s *Server) resolveCourseRow(idOrSlug string) (id int, slug, code, title, d
 			return id, slug, code, title, desc, srcFolder, notation, true
 		}
 	}
-	err := s.DB.QueryRow(`
+	err := s.readConn().QueryRow(`
 		SELECT id, slug, code, title, description, source_folder, notation_sheet
 		FROM courses WHERE slug = ?
 	`, idOrSlug).Scan(&id, &slug, &code, &title, &desc, &srcFolder, &notation)
@@ -46,7 +46,7 @@ func (s *Server) resolveCourseRow(idOrSlug string) (id int, slug, code, title, d
 
 func (s *Server) handleListCourses(w http.ResponseWriter, r *http.Request) {
 	simDays := queryFloat(r, "simulate_days", 0.0, 0.0, 30.0)
-	courses, err := mastery.GetCourseRollupsFast(s.DB, simDays)
+	courses, err := mastery.GetCourseRollupsFast(s.readConn(), simDays)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -107,7 +107,7 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 		slug, title, desc   string
 	}
 	var topics []tRow
-	tRows, _ := s.DB.Query("SELECT id, slug, title, description, order_index FROM topics WHERE course_id = ? ORDER BY order_index ASC, id ASC", courseID)
+	tRows, _ := s.readConn().Query("SELECT id, slug, title, description, order_index FROM topics WHERE course_id = ? ORDER BY order_index ASC, id ASC", courseID)
 	if tRows != nil {
 		for tRows.Next() {
 			var t tRow
@@ -123,7 +123,7 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 		slug, title, desc, formula       string
 	}
 	var subs []sRow
-	sRows, _ := s.DB.Query("SELECT id, topic_id, slug, title, description, order_index, formula_notes, active_seconds FROM subtopics WHERE course_id = ? ORDER BY order_index ASC, id ASC", courseID)
+	sRows, _ := s.readConn().Query("SELECT id, topic_id, slug, title, description, order_index, formula_notes, active_seconds FROM subtopics WHERE course_id = ? ORDER BY order_index ASC, id ASC", courseID)
 	if sRows != nil {
 		for sRows.Next() {
 			var st sRow
@@ -143,7 +143,7 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 	}
 	var probs []pRow
 	probsBySub := make(map[int][]pRow)
-	pRows, _ := s.DB.Query(`
+	pRows, _ := s.readConn().Query(`
 		SELECT p.id, p.topic_id, p.subtopic_id, p.title, p.source_type, p.difficulty_tier,
 		       p.estimated_minutes, p.review_mode, p.conquered, p.earned_credit,
 		       p.fsrs_stability, p.fsrs_last_reviewed_at, p.retest_due_at,
@@ -333,7 +333,7 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 	}
 
 	var docs []models.CourseDocumentOut
-	dRows, _ := s.DB.Query("SELECT id, course_id, relative_path, file_type, page_count, size_bytes, toc_json, ingested_at FROM course_documents WHERE course_id = ? ORDER BY relative_path ASC", courseID)
+	dRows, _ := s.readConn().Query("SELECT id, course_id, relative_path, file_type, page_count, size_bytes, toc_json, ingested_at FROM course_documents WHERE course_id = ? ORDER BY relative_path ASC", courseID)
 	if dRows != nil {
 		for dRows.Next() {
 			var d models.CourseDocumentOut

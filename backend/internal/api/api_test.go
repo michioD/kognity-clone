@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"kognity-backend/internal/config"
 	"kognity-backend/internal/db"
@@ -117,5 +118,98 @@ func TestCourseCRUDAndDrillSubmitHTTP(t *testing.T) {
 	wSet := doReq(h, http.MethodGet, "/api/usage/settings", nil)
 	if wSet.Code != 200 {
 		t.Fatalf("GET /api/usage/settings failed: status=%d", wSet.Code)
+	}
+}
+
+func TestGetProblemIncludesSubtopicSiblingsAndNonBlockingOCR(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Load()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.CourseDir = filepath.Join(tmp, "course-dir")
+	cfg.SkillsDir = filepath.Join(tmp, "skills")
+
+	dbPath := filepath.Join(tmp, "api_read.db")
+	conn, err := db.InitDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	readConn, err := db.OpenReadDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readConn.Close()
+
+	sympy := workers.NewWarmSymPyWorker(cfg.PythonExecutable(), cfg.WorkersDir())
+	pdfHelper := workers.NewPDFHelper(cfg.PythonExecutable(), cfg.WorkersDir())
+	srv := NewServer(conn, cfg, sympy, pdfHelper, llm.NewRouter(cfg))
+	srv.ReadDB = readConn
+	h := srv.Handler()
+
+	wPost := doReq(h, http.MethodPost, "/api/courses", models.CourseCreateRequest{Code: "EL2805", Title: "RL"})
+	if wPost.Code != 200 {
+		t.Fatalf("POST /api/courses failed: status=%d body=%s", wPost.Code, wPost.Body.String())
+	}
+	var course models.CourseSummary
+	_ = json.NewDecoder(wPost.Body).Decode(&course)
+
+	var topicID, subtopicID int
+	if err := conn.QueryRow("SELECT id, topic_id FROM subtopics WHERE course_id = ? LIMIT 1", course.ID).Scan(&subtopicID, &topicID); err != nil {
+		t.Fatal(err)
+	}
+
+	now := db.UtcNowISO()
+	res1, err := conn.Exec(`
+		INSERT INTO problems (course_id, topic_id, subtopic_id, source_type, source_hash, title, raw_extracted_text, problem_markdown, ocr_status, difficulty_tier, estimated_minutes, review_mode, created_at, updated_at)
+		VALUES (?, ?, ?, 'pdf_crop', 'test-hash-1', 'Pending Crop 1', 'Compute $\pi_1$.', '', 'pending', 'easy', 5, 'full', ?, ?)
+	`, course.ID, topicID, subtopicID, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1ID, _ := res1.LastInsertId()
+
+	res2, err := conn.Exec(`
+		INSERT INTO problems (course_id, topic_id, subtopic_id, source_type, source_hash, title, raw_extracted_text, problem_markdown, ocr_status, difficulty_tier, estimated_minutes, review_mode, created_at, updated_at)
+		VALUES (?, ?, ?, 'manual', 'test-hash-2', 'Sibling 2', 'Verify Bellman backup.', 'Verify Bellman backup.', 'done', 'medium', 10, 'full', ?, ?)
+	`, course.ID, topicID, subtopicID, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2ID, _ := res2.LastInsertId()
+
+	t0 := time.Now()
+	wProb := doReq(h, http.MethodGet, fmt.Sprintf("/api/problems/%d?lazy_ocr=true", p1ID), nil)
+	elapsed := time.Since(t0)
+	if wProb.Code != 200 {
+		t.Fatalf("GET /api/problems/%d failed: status=%d body=%s", p1ID, wProb.Code, wProb.Body.String())
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("GET /api/problems took too long: %v", elapsed)
+	}
+
+	var detail models.ProblemDetailOut
+	if err := json.NewDecoder(wProb.Body).Decode(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.OCRStatus != "pending" {
+		t.Fatalf("Expected immediate non-blocking ocr_status='pending', got %q", detail.OCRStatus)
+	}
+	if len(detail.SubtopicProblems) != 2 {
+		t.Fatalf("Expected 2 subtopic_problems embedded in ProblemDetailOut, got %d", len(detail.SubtopicProblems))
+	}
+	if int64(detail.SubtopicProblems[0].ID) != p1ID || int64(detail.SubtopicProblems[1].ID) != p2ID {
+		t.Fatalf("Unexpected subtopic_problems ordering: %+v", detail.SubtopicProblems)
+	}
+
+	// Wait briefly for the async OCR goroutine to finish before TempDir cleanup
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		var st string
+		_ = conn.QueryRow("SELECT ocr_status FROM problems WHERE id = ?", p1ID).Scan(&st)
+		if st != "pending" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

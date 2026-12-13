@@ -369,6 +369,29 @@ func OpenDB(dbPath string) (*sql.DB, error) {
 	return conn, nil
 }
 
+func OpenReadDB(dbPath string) (*sql.DB, error) {
+	dsn := fmt.Sprintf(
+		"file:%s?_pragma=query_only(ON)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=mmap_size(268435456)&_pragma=cache_size(-64000)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(10000)",
+		dbPath,
+	)
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	conn.SetMaxOpenConns(4)
+	for _, p := range []string{
+		"PRAGMA query_only=ON;",
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA busy_timeout=10000;",
+	} {
+		if _, err := conn.Exec(p); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
 func InitDB(dbPath string) (*sql.DB, error) {
 	conn, err := OpenDB(dbPath)
 	if err != nil {

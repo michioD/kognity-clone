@@ -1,0 +1,100 @@
+name: Deploy to T480
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-t480
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Docker Stack to T480
+    runs-on: ubuntu-latest
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success') &&
+      vars.ENABLE_T480_CD == 'true'
+    environment: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH & optional ProxyJump
+        env:
+          T480_SSH_KEY: ${{ secrets.T480_SSH_KEY }}
+          T480_HOST: ${{ secrets.T480_HOST }}
+          T480_PORT: ${{ secrets.T480_PORT }}
+          T480_USER: ${{ secrets.T480_USER }}
+          SSH_JUMP_KEY: ${{ secrets.SSH_JUMP_KEY }}
+          SSH_JUMP_HOST: ${{ secrets.SSH_JUMP_HOST }}
+          SSH_JUMP_USER: ${{ secrets.SSH_JUMP_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$T480_SSH_KEY" > ~/.ssh/id_t480
+          chmod 600 ~/.ssh/id_t480
+
+          if [ -n "$SSH_JUMP_HOST" ] && [ -n "$SSH_JUMP_KEY" ]; then
+            echo "$SSH_JUMP_KEY" > ~/.ssh/id_jump
+            chmod 600 ~/.ssh/id_jump
+            cat >> ~/.ssh/config <<EOF
+          Host jump
+            HostName ${SSH_JUMP_HOST}
+            User ${SSH_JUMP_USER:-ubuntu}
+            IdentityFile ~/.ssh/id_jump
+            StrictHostKeyChecking accept-new
+
+          Host t480
+            HostName ${T480_HOST:-localhost}
+            Port ${T480_PORT:-2222}
+            User ${T480_USER:-lucas-frykman}
+            IdentityFile ~/.ssh/id_t480
+            ProxyJump jump
+            StrictHostKeyChecking accept-new
+          EOF
+          else
+            cat >> ~/.ssh/config <<EOF
+          Host t480
+            HostName ${T480_HOST}
+            Port ${T480_PORT:-22}
+            User ${T480_USER:-lucas-frykman}
+            IdentityFile ~/.ssh/id_t480
+            StrictHostKeyChecking accept-new
+          EOF
+          fi
+
+      - name: Rsync project to T480 (preserving .env and data/)
+        run: |
+          rsync -avz --delete \
+            --exclude '.git' \
+            --exclude '.venv' \
+            --exclude 'node_modules' \
+            --exclude '.next' \
+            --exclude 'data' \
+            --exclude '.env' \
+            --exclude '__pycache__' \
+            --exclude '.pytest_cache' \
+            ./ t480:~/homelab/kognity-clone/
+
+      - name: Rebuild containers & verify health
+        run: |
+          ssh t480 '
+            set -e
+            cd ~/homelab/kognity-clone
+            mkdir -p data/uploads/crops data/uploads/submissions
+            docker compose up -d --build
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:${HOST_PORT:-8096}/api/health >/dev/null 2>&1; then
+                echo "T480 deployment healthy!"
+                exit 0
+              fi
+              sleep 3
+            done
+            echo "Health check failed after 60s"
+            docker compose logs --tail 40
+            exit 1
+          '

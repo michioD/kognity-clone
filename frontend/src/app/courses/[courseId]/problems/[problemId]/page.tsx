@@ -30,6 +30,7 @@ import { HintStepper } from "@/components/HintStepper";
 import { StuckEasyDrawer } from "@/components/StuckEasyDrawer";
 import { DiagramUploader } from "@/components/DiagramUploader";
 import { PipelineStatus } from "@/components/PipelineStatus";
+import { StrengthBar } from "@/components/StrengthBar";
 
 function formatMmSs(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
@@ -234,6 +235,33 @@ export default function PracticeArenaPage() {
     return [];
   }, [selectedKcFilter, latestAttempt]);
 
+  const { subtopicMasteryPct, subtopicSolvedCount } = useMemo(() => {
+    if (!subtopicProblems.length) return { subtopicMasteryPct: 0, subtopicSolvedCount: 0 };
+    let totalW = 0;
+    let weightedSum = 0;
+    let solved = 0;
+    let anyEasy = false;
+    let anyMed = false;
+    let anyHard = false;
+    for (const p of subtopicProblems) {
+      const w = p.difficulty_tier === "hard" ? 4 : p.difficulty_tier === "medium" ? 2 : 1;
+      totalW += w;
+      weightedSum += w * (p.live_mastery || 0);
+      if (p.conquered) {
+        solved += 1;
+        if (p.difficulty_tier === "hard") anyHard = true;
+        else if (p.difficulty_tier === "medium") anyMed = true;
+        else anyEasy = true;
+      }
+    }
+    const rawPct = totalW > 0 ? (weightedSum / totalW) * 100 : 0;
+    const cap = anyHard ? 100 : anyMed ? 75 : anyEasy ? 40 : 100;
+    return {
+      subtopicMasteryPct: Math.min(cap, rawPct),
+      subtopicSolvedCount: solved,
+    };
+  }, [subtopicProblems]);
+
   const handleSubmitText = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!problem || !answerText.trim()) return;
@@ -328,6 +356,18 @@ export default function PracticeArenaPage() {
           <ArrowLeft className="w-3.5 h-3.5" />
           Back to {problem.course_code}
         </Link>
+
+        {subtopicProblems.length > 0 && (
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Subtopic progress</span>
+              <span className="font-mono">
+                {subtopicSolvedCount}/{subtopicProblems.length}
+              </span>
+            </div>
+            <StrengthBar masteryPct={subtopicMasteryPct} compact />
+          </div>
+        )}
 
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2.5">
           <div className="px-1.5 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100 border-b border-slate-100 dark:border-slate-800">

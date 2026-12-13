@@ -35,11 +35,11 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          echo "$T480_SSH_KEY" > ~/.ssh/id_t480
+          printf '%s\n' "$T480_SSH_KEY" > ~/.ssh/id_t480
           chmod 600 ~/.ssh/id_t480
 
           if [ -n "$SSH_JUMP_HOST" ] && [ -n "$SSH_JUMP_KEY" ]; then
-            echo "$SSH_JUMP_KEY" > ~/.ssh/id_jump
+            printf '%s\n' "$SSH_JUMP_KEY" > ~/.ssh/id_jump
             chmod 600 ~/.ssh/id_jump
             cat >> ~/.ssh/config <<EOF
           Host jump
@@ -85,11 +85,14 @@ jobs:
           ssh t480 '
             set -e
             cd ~/homelab/kognity-clone
+            set -a
+            [ -f .env ] && . ./.env
+            set +a
             mkdir -p data/uploads/crops data/uploads/submissions
             docker compose up -d --build
             for i in $(seq 1 20); do
-              if curl -fsS http://127.0.0.1:${HOST_PORT:-8096}/api/health >/dev/null 2>&1; then
-                echo "T480 deployment healthy!"
+              if curl -fsS "http://127.0.0.1:${HOST_PORT:-8096}/api/health" >/dev/null 2>&1; then
+                echo "T480 deployment healthy on port ${HOST_PORT:-8096}!"
                 exit 0
               fi
               sleep 3

@@ -12,6 +12,9 @@ interface AppContextValue {
   refreshUsage: () => Promise<void>;
   theme: Theme;
   toggleTheme: () => void;
+  syncVersion: number;
+  syncNotice: string | null;
+  triggerSyncNotice: (msg: string) => void;
 }
 
 const AppContext = createContext<AppContextValue>({
@@ -21,12 +24,17 @@ const AppContext = createContext<AppContextValue>({
   refreshUsage: async () => {},
   theme: "light",
   toggleTheme: () => {},
+  syncVersion: 0,
+  syncNotice: null,
+  triggerSyncNotice: () => {},
 });
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [simulateDays, setSimulateDays] = useState(0);
   const [usage, setUsage] = useState<UsageSummaryOut | null>(null);
   const [theme, setTheme] = useState<Theme>("light");
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const stored = typeof window !== "undefined" ? localStorage.getItem("cognity-theme") : null;
@@ -44,7 +52,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         localStorage.setItem("cognity-theme", next);
       } catch {
-        // ignore storage errors
+        // ignore
       }
       return next;
     });
@@ -55,8 +63,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const data = await apiFetch<UsageSummaryOut>("/api/usage/summary");
       setUsage(data);
     } catch {
-      // ignore transient startup errors
+      // ignore
     }
+  }, []);
+
+  const triggerSyncNotice = useCallback((msg: string) => {
+    setSyncNotice(msg);
+    setSyncVersion((v) => v + 1);
   }, []);
 
   useEffect(() => {
@@ -66,7 +79,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUsage]);
 
   return (
-    <AppContext.Provider value={{ simulateDays, setSimulateDays, usage, refreshUsage, theme, toggleTheme }}>
+    <AppContext.Provider
+      value={{
+        simulateDays,
+        setSimulateDays,
+        usage,
+        refreshUsage,
+        theme,
+        toggleTheme,
+        syncVersion,
+        syncNotice,
+        triggerSyncNotice,
+      }}
+    >
       {children}
     </AppContext.Provider>
   );

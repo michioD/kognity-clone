@@ -1,12 +1,12 @@
 [project]
 name = "kognity-clone-backend"
-version = "1.0.0"
-description = "Self-hosted, cost-optimized practice-oriented AI learning platform"
+version = "2.0.0"
+description = "High-performance self-hosted practice-oriented AI learning platform"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
-    "sqlalchemy[asyncio]>=2.0.36",
+    "orjson>=3.10.0",
     "aiosqlite>=0.20.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
@@ -23,6 +23,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+media = [
+    "faster-whisper>=1.1.0",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

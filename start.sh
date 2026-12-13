@@ -17,7 +17,7 @@ OLLAMA_BASE_URL="${OLLAMA_BASE_URL:-http://localhost:11434}"
 OCR_MODEL="${OCR_MODEL:-glm-ocr}"
 COURSE_DIR="${COURSE_DIR:-$ROOT_DIR/course-dir}"
 
-mkdir -p "$ROOT_DIR/data/uploads/crops" "$ROOT_DIR/data/uploads/submissions" "$ROOT_DIR/skills"
+mkdir -p "$ROOT_DIR/data/uploads/crops" "$ROOT_DIR/data/uploads/submissions" "$ROOT_DIR/data/uploads/slices" "$ROOT_DIR/data/uploads/media" "$ROOT_DIR/skills"
 
 echo "=== Cognity (Kognity-Clone) Native Launcher ==="
 echo "COURSE_DIR: $COURSE_DIR"
@@ -51,13 +51,16 @@ fi
 echo "Running idempotent course_sync..."
 COURSE_DIR="$COURSE_DIR" .venv/bin/python -c "
 import asyncio
-from app.database import async_session_factory, init_db
+from app.db import init_db, open_db
 from app.services.course_sync import sync_courses_from_dir
 async def run():
     await init_db()
-    async with async_session_factory() as db:
+    db = await open_db()
+    try:
         stats = await sync_courses_from_dir(db, auto_crop_pdfs=True)
         print('[course_sync]', stats)
+    finally:
+        await db.close()
 asyncio.run(run())
 "
 
@@ -75,7 +78,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 cd "$ROOT_DIR/backend"
-COURSE_DIR="$COURSE_DIR" .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "$BACKEND_PORT" &
+COURSE_DIR="$COURSE_DIR" .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "$BACKEND_PORT" --loop uvloop --http httptools &
 BACK_PID=$!
 
 cd "$ROOT_DIR/frontend"

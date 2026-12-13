@@ -37,11 +37,17 @@ export default function SpendAnalyticsPage() {
       ollama_base_url: cfg.ollama_base_url,
       ocr_model: cfg.ocr_model,
       openai_compat_base_url: cfg.openai_compat_base_url,
+      solution_model: cfg.solution_model,
+      solution_thinking_level: cfg.solution_thinking_level,
+      escalate_on_sympy_fail: cfg.escalate_on_sympy_fail,
+      socratic_hint_model: cfg.socratic_hint_model,
+      socratic_hint_thinking_level: cfg.socratic_hint_thinking_level,
+      grader_standard_model: cfg.grader_standard_model,
+      grader_hard_model: cfg.grader_hard_model,
+      transcriber_model: cfg.transcriber_model,
       scorer_model: cfg.scorer_model,
       scorer_fallback_model: cfg.scorer_fallback_model,
       scorer_tier: cfg.scorer_tier,
-      fast_reasoner_model: cfg.fast_reasoner_model,
-      frontier_reasoner_model: cfg.frontier_reasoner_model,
       max_output_tokens: cfg.max_output_tokens,
     };
     if (apiKeyInput.trim()) {
@@ -181,6 +187,84 @@ export default function SpendAnalyticsPage() {
             </div>
 
             <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOLUTION_MODEL (Agent 2 Blind Solver)</label>
+              <input
+                value={cfg.solution_model}
+                onChange={(e) => setCfg({ ...cfg, solution_model: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOLUTION_THINKING_LEVEL</label>
+              <select
+                value={cfg.solution_thinking_level}
+                onChange={(e) => setCfg({ ...cfg, solution_thinking_level: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">ESCALATE_ON_SYMPY_FAIL</label>
+              <label className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                <input
+                  type="checkbox"
+                  checked={cfg.escalate_on_sympy_fail}
+                  onChange={(e) => setCfg({ ...cfg, escalate_on_sympy_fail: e.target.checked })}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Retry once at thinking_level=&quot;high&quot;</span>
+              </label>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOCRATIC_HINT_MODEL (3-Attempt Gate)</label>
+              <input
+                value={cfg.socratic_hint_model}
+                onChange={(e) => setCfg({ ...cfg, socratic_hint_model: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOCRATIC_HINT_THINKING_LEVEL</label>
+              <select
+                value={cfg.socratic_hint_thinking_level}
+                onChange={(e) => setCfg({ ...cfg, socratic_hint_thinking_level: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">TRANSCRIBER_MODEL (Handwritten Step A)</label>
+              <input
+                value={cfg.transcriber_model}
+                onChange={(e) => setCfg({ ...cfg, transcriber_model: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">GRADER_STANDARD_MODEL (Easy / Medium)</label>
+              <input
+                value={cfg.grader_standard_model}
+                onChange={(e) => setCfg({ ...cfg, grader_standard_model: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">GRADER_HARD_MODEL (Hard 20+m)</label>
+              <input
+                value={cfg.grader_hard_model}
+                onChange={(e) => setCfg({ ...cfg, grader_hard_model: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div>
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SCORER_MODEL (Flex/Batch 50% off)</label>
               <input
                 value={cfg.scorer_model}
@@ -188,19 +272,35 @@ export default function SpendAnalyticsPage() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
+
             <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">FAST_REASONER_MODEL (5m/10m &amp; Socratic)</label>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SCORER_FALLBACK_MODEL</label>
               <input
-                value={cfg.fast_reasoner_model}
-                onChange={(e) => setCfg({ ...cfg, fast_reasoner_model: e.target.value })}
+                value={cfg.scorer_fallback_model}
+                onChange={(e) => setCfg({ ...cfg, scorer_fallback_model: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">FRONTIER_REASONER_MODEL (20+m &amp; Escalations)</label>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SCORER_TIER</label>
+              <select
+                value={cfg.scorer_tier}
+                onChange={(e) => setCfg({ ...cfg, scorer_tier: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="flex">flex (50% off)</option>
+                <option value="batch">batch (50% off)</option>
+                <option value="standard">standard</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">MAX_OUTPUT_TOKENS (Cap ≤ 16384)</label>
               <input
-                value={cfg.frontier_reasoner_model}
-                onChange={(e) => setCfg({ ...cfg, frontier_reasoner_model: e.target.value })}
+                type="number"
+                min={256}
+                max={16384}
+                value={cfg.max_output_tokens}
+                onChange={(e) => setCfg({ ...cfg, max_output_tokens: Number(e.target.value) })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>

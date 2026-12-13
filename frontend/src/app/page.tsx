@@ -3,250 +3,234 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  ArrowRight,
+  Plus,
   BookOpen,
-  Flame,
-  FolderSync,
-  Loader2,
-  Play,
+  Clock,
+  FileText,
+  Cpu,
+  ChevronRight,
   Sparkles,
   CheckCircle2,
-  Cpu,
+  AlertCircle,
 } from "lucide-react";
-import { apiFetch, CourseSummary, ExerciseOut, TopicSummary } from "@/lib/api";
+import { apiFetch, CourseSummary } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
 import { StrengthBar } from "@/components/StrengthBar";
+import { CourseUploadModal } from "@/components/CourseUploadModal";
 
-interface QueueItem {
-  course_slug: string;
-  course_code: string;
-  course_title: string;
-  topic: TopicSummary;
-  recommended_exercise: ExerciseOut | null;
-}
-
-export default function DashboardPage() {
-  const { simulateDays, refreshUsage } = useAppContext();
+export default function CourseDashboardPage() {
+  const { simulateDays, syncVersion, syncNotice } = useAppContext();
   const [courses, setCourses] = useState<CourseSummary[]>([]);
-  const [queue, setQueue] = useState<QueueItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [ocrStatus, setOcrStatus] = useState<{ available?: boolean; model?: string } | null>(null);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const [cData, qData, ocr] = await Promise.all([
+      const [courseList, ocr] = await Promise.all([
         apiFetch<CourseSummary[]>(`/api/courses?simulate_days=${simulateDays}`),
-        apiFetch<{ queue: QueueItem[] }>(`/api/review/queue?simulate_days=${simulateDays}&limit=12`),
-        apiFetch<{ available?: boolean; model?: string }>("/api/sync/ocr-health"),
+        apiFetch<{ available?: boolean; model?: string }>("/api/sync/ocr-health").catch(() => null),
       ]);
-      setCourses(cData);
-      setQueue(qData.queue);
+      setCourses(courseList);
       setOcrStatus(ocr);
-    } catch {
-      // ignore initial boot race
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to load courses");
     } finally {
       setLoading(false);
     }
   }, [simulateDays]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    loadDashboard();
+  }, [loadDashboard, syncVersion]);
 
-  const handleResync = async () => {
-    setSyncing(true);
-    setSyncMessage(null);
-    try {
-      const res = await apiFetch<{
-        courses_synced: number;
-        files_added: number;
-        files_updated: number;
-        crops_created: number;
-        drills_seeded: number;
-      }>("/api/sync/resync", { method: "POST" });
-      setSyncMessage(
-        `Synced ${res.courses_synced} courses (+${res.files_added} files, +${res.crops_created} PDF crops, +${res.drills_seeded} drills).`
-      );
-      await loadData();
-      await refreshUsage();
-    } catch (err) {
-      setSyncMessage(err instanceof Error ? err.message : "Sync failed");
-    } finally {
-      setSyncing(false);
-    }
-  };
+  const totalHours = courses.reduce((acc, c) => acc + (c.hours_spent || 0), 0);
+  const totalProblems = courses.reduce((acc, c) => acc + (c.problem_count || 0), 0);
+  const totalConquered = courses.reduce(
+    (acc, c) => acc + c.easy_conquered + c.medium_conquered + c.hard_conquered,
+    0
+  );
 
   return (
     <div className="space-y-6">
-      {/* Top Hero Strip */}
-      <section className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
-            Active STEM Practice Dashboard
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+            Course Dashboard
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Zero-token drills, local GLM-OCR PDF cropping, isolated Agent 2 → SymPy → Agent 1 grading, and FSRS-6 + FIRe memory decay.
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            FSRS-6 hierarchical mastery with strict conceptual difficulty &amp; blind two-agent verification.
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-            <Cpu className={`h-3.5 w-3.5 ${ocrStatus?.available ? "text-emerald-600 dark:text-emerald-400" : "text-amber-500"}`} />
-            <span>
-              Local OCR ({ocrStatus?.model || "glm-ocr"}):{" "}
-              <strong>{ocrStatus?.available ? "Online ($0)" : "Fallback Text"}</strong>
-            </span>
-          </div>
+          {ocrStatus && (
+            <div
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${
+                ocrStatus.available
+                  ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                  : "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+              }`}
+              title="Local zero-cost OCR worker status"
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span>
+                OCR: {ocrStatus.model || "glm-ocr"} ({ocrStatus.available ? "Ready" : "Offline"})
+              </span>
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={handleResync}
-            disabled={syncing}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-700"
+            onClick={() => setUploadModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors"
           >
-            {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderSync className="h-3.5 w-3.5" />}
-            Resync course-dir/
+            <Plus className="w-4 h-4" />
+            Add a course (+)
           </button>
         </div>
-      </section>
+      </div>
 
-      {syncMessage && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          {syncMessage}
+      {/* Sync / Decay notices */}
+      {syncNotice && (
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-sm text-indigo-800 dark:text-indigo-200">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+          <span>{syncNotice}</span>
         </div>
       )}
 
-      {/* Pre-injected Course Cards */}
-      <section>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Pre-Injected Courses ({courses.length})
-          </h2>
-          {simulateDays > 0 && (
-            <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:border-indigo-800 dark:text-indigo-300">
-              Previewing +{simulateDays} days FSRS decay
-            </span>
-          )}
-        </div>
-
-        {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[1, 2, 3].map((n) => (
-              <div key={n} className="h-44 rounded-xl border border-slate-200 bg-white animate-pulse dark:border-slate-800 dark:bg-slate-900" />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {courses.map((c) => (
-              <Link
-                key={c.id}
-                href={`/courses/${c.slug}`}
-                className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-xs hover:border-blue-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900 dark:hover:border-blue-500"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="rounded-md bg-blue-50 px-2 py-0.5 font-mono text-xs font-bold text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">
-                      {c.code}
-                    </span>
-                    <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                      {c.file_count} files · {c.exercise_count} exercises
-                    </span>
-                  </div>
-                  <h3 className="text-base font-bold text-slate-900 group-hover:text-blue-700 transition dark:text-slate-100 dark:group-hover:text-blue-400">
-                    {c.title}
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{c.description}</p>
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                  <StrengthBar retrievability={c.avg_retrievability} compact />
-                  <div className="flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
-                    <span className="inline-flex items-center gap-1">
-                      <BookOpen className="h-3.5 w-3.5" /> Open DAG &amp; PDF Snipper
-                    </span>
-                    <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-0.5 transition" />
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Daily Practice Queue Ranked by Lowest Retrievability */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div className="flex items-center gap-2">
-            <Flame className="h-4 w-4 text-red-500" />
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Daily Practice Queue (Lowest Retrievability First)
-            </h2>
-          </div>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Conquering advanced topics propagates fractional FIRe credit down prerequisites
+      {simulateDays > 0 && (
+        <div className="flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs font-medium text-amber-800 dark:text-amber-200">
+          <Sparkles className="w-4 h-4 shrink-0" />
+          <span>
+            Simulating +{simulateDays} day{simulateDays === 1 ? "" : "s"} of FSRS-6 memory decay. Conquered problem records remain preserved.
           </span>
         </div>
+      )}
 
-        <div className="divide-y divide-slate-100 dark:divide-slate-800">
-          {queue.map((item) => (
+      {/* Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Enrolled Courses</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+            {courses.length}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Problems Conquered</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+            {totalConquered}{" "}
+            <span className="text-sm font-normal text-slate-500 dark:text-slate-400">
+              / {totalProblems}
+            </span>
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Active Study Time</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+            {totalHours.toFixed(1)} hrs
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div className="flex items-center gap-2 p-4 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-sm text-rose-700 dark:text-rose-300">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Vertical Course List */}
+      {loading && courses.length === 0 ? (
+        <div className="space-y-3">
+          {[1, 2, 3, 4].map((i) => (
             <div
-              key={item.topic.id}
-              className="flex flex-col md:flex-row md:items-center justify-between gap-4 py-3.5"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                    {item.course_code}
-                  </span>
-                  <Link
-                    href={`/courses/${item.course_slug}`}
-                    className="text-sm font-bold text-slate-900 hover:text-blue-600 truncate dark:text-slate-100 dark:hover:text-blue-400"
-                  >
-                    {item.topic.title}
-                  </Link>
-                </div>
-                {item.recommended_exercise ? (
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
-                    Next up: <span className="font-medium text-slate-700 dark:text-slate-200">{item.recommended_exercise.title}</span>{" "}
-                    <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                      [{item.recommended_exercise.difficulty_tier} · {item.recommended_exercise.source_type}]
-                    </span>
-                  </p>
-                ) : (
-                  <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">No exercises yet — snip a PDF or generate a $0 drill.</p>
-                )}
-              </div>
-
-              <div className="w-full md:w-64">
-                <StrengthBar
-                  retrievability={item.topic.retrievability}
-                  stabilityDays={item.topic.fsrs_stability}
-                  flaggedWeak={item.topic.flagged_weak}
-                />
-              </div>
-
-              <div className="shrink-0">
-                {item.recommended_exercise ? (
-                  <Link
-                    href={`/practice/${item.recommended_exercise.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                  >
-                    <Play className="h-3.5 w-3.5" /> Practice
-                  </Link>
-                ) : (
-                  <Link
-                    href={`/courses/${item.course_slug}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" /> Add Drills
-                  </Link>
-                )}
-              </div>
-            </div>
+              key={i}
+              className="h-28 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
+            />
           ))}
         </div>
-      </section>
+      ) : (
+        <div className="space-y-3">
+          {courses.map((course) => (
+            <Link
+              key={course.id}
+              href={`/courses/${course.id}`}
+              className="group block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-600 p-5 shadow-xs transition-all"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-mono font-semibold">
+                      {course.code}
+                    </span>
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors truncate">
+                      {course.title}
+                    </h2>
+                  </div>
+
+                  {course.description && (
+                    <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1">
+                      {course.description}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      {course.problem_count} problems
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <FileText className="w-3.5 h-3.5" />
+                      {course.file_count} files
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5" />
+                      {course.hours_spent.toFixed(1)} hrs spent
+                    </span>
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Easy {course.easy_conquered}/{course.easy_total} · Medium{" "}
+                      {course.medium_conquered}/{course.medium_total} · Hard{" "}
+                      {course.hard_conquered}/{course.hard_total}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live Decaying Mastery Bar */}
+                <div className="flex items-center gap-4 lg:w-80 shrink-0">
+                  <div className="flex-1">
+                    <StrengthBar
+                      masteryPct={course.mastery_pct}
+                      label="Course Mastery"
+                    />
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors shrink-0" />
+                </div>
+              </div>
+            </Link>
+          ))}
+
+          {/* Add a course (+) bottom card */}
+          <button
+            type="button"
+            onClick={() => setUploadModalOpen(true)}
+            className="w-full rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500 bg-slate-50/70 dark:bg-slate-900/40 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 p-5 flex items-center justify-center gap-2 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            Add a course (+) — upload .zip, .pdf, .mp4, .mp3, slides, or notes
+          </button>
+        </div>
+      )}
+
+      <CourseUploadModal
+        open={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onCompleted={() => loadDashboard()}
+      />
     </div>
   );
 }

@@ -6,14 +6,14 @@ import { apiFetch, AttemptOut } from "@/lib/api";
 import { MathRenderer } from "./MathRenderer";
 
 interface DiagramUploaderProps {
-  exerciseId: number;
+  problemId: number;
   activeSeconds: number;
   onGraded: (attempt: AttemptOut) => void;
   onStageChange?: (stage: "idle" | "transcribe" | "agent1") => void;
 }
 
 export function DiagramUploader({
-  exerciseId,
+  problemId,
   activeSeconds,
   onGraded,
   onStageChange,
@@ -31,7 +31,7 @@ export function DiagramUploader({
     onStageChange?.("transcribe");
     try {
       const fd = new FormData();
-      fd.append("exercise_id", String(exerciseId));
+      fd.append("problem_id", String(problemId));
       fd.append("active_seconds", String(activeSeconds));
       fd.append("file", file);
       const attempt = await apiFetch<AttemptOut>("/api/grading/photo/transcribe", {

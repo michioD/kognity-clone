@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.database import build_engine, init_db
+from app.db import init_db, open_db
+from app.services.sympy_worker import sympy_worker
 
 
 @pytest_asyncio.fixture
-async def db_session(tmp_path):
-    db_file = tmp_path / "test_app.db"
-    eng = build_engine(f"sqlite+aiosqlite:///{db_file}")
-    await init_db(eng)
-    session_factory = async_sessionmaker(eng, expire_on_commit=False, class_=AsyncSession)
-    async with session_factory() as session:
-        yield session
-    await eng.dispose()
+async def db_conn(tmp_path):
+    db_file = tmp_path / "test_v2.db"
+    await init_db(db_file)
+    sympy_worker.start()
+    conn = await open_db(db_file)
+    try:
+        yield conn
+    finally:
+        await conn.close()

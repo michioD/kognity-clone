@@ -1,0 +1,622 @@
+package llm
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"kognity-backend/internal/config"
+	"kognity-backend/internal/db"
+)
+
+const HardMaxOutputTokens = 16384
+
+var ModelPricingPerM = map[string][2]float64{
+	"gemini-3.8-flash":  {0.15, 0.60},
+	"gemini-4-hydrogen": {0.30, 1.80},
+	"gemini-4-neon":     {1.25, 10.00},
+	"gemini-2.5-flash":  {0.15, 0.60},
+	"gemini-2.5-pro":    {1.25, 10.00},
+	"glm-ocr":           {0.0, 0.0},
+}
+
+type RuntimeSettings struct {
+	GeminiAPIKey              string
+	OCRProvider               string
+	OllamaBaseURL             string
+	OCRModel                  string
+	OpenAICompatBaseURL       string
+	OpenAICompatAPIKey        string
+	SolutionModel             string
+	SolutionThinkingLevel     string
+	EscalateOnSympyFail       bool
+	SocraticHintModel         string
+	SocraticHintThinkingLevel string
+	GraderStandardModel       string
+	GraderHardModel           string
+	TranscriberModel          string
+	ScorerModel               string
+	ScorerFallbackModel       string
+	ScorerTier                string
+	MaxOutputTokens           int
+}
+
+type GenerateRequest struct {
+	TaskType         string
+	Slot             string
+	ThinkingLevel    string
+	StaticPrefix     string
+	PrefixHash       string
+	VariablePrompt   string
+	ImagePaths       []string
+	ResponseMimeType string
+	MaxOutputTokens  int
+	Tier             string
+	CourseID         *int
+	ProblemID        *int
+	AttemptID        *int
+}
+
+type CallResult struct {
+	Text              string
+	ParsedJSON        map[string]any
+	Model             string
+	Tier              string
+	ThinkingLevel     string
+	InputTokens       int
+	CachedInputTokens int
+	OutputTokens      int
+	ThinkingTokens    int
+	CostUSD           float64
+	PrefixHash        string
+	LatencyMs         int
+}
+
+type StreamEvent struct {
+	Event         string  `json:"event"`
+	Text          string  `json:"text,omitempty"`
+	FullText      string  `json:"full_text,omitempty"`
+	Model         string  `json:"model,omitempty"`
+	ThinkingLevel string  `json:"thinking_level,omitempty"`
+	CostUSD       float64 `json:"cost_usd,omitempty"`
+	LatencyMs     int     `json:"latency_ms,omitempty"`
+	Error         string  `json:"error,omitempty"`
+}
+
+type Generator interface {
+	GetRuntimeSettings(conn *sql.DB) RuntimeSettings
+	Generate(ctx context.Context, conn *sql.DB, req GenerateRequest) (CallResult, error)
+	StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateRequest, onEvent func(StreamEvent) error) error
+}
+
+func EstimateCostUSD(model string, inputTok, cachedTok, outTok, thinkTok int, tier string) float64 {
+	if tier == "local" {
+		return 0.0
+	}
+	rates, ok := ModelPricingPerM[model]
+	if !ok {
+		rates = [2]float64{0.30, 1.80}
+	}
+	uncached := inputTok - cachedTok
+	if uncached < 0 {
+		uncached = 0
+	}
+	inCost := (float64(uncached)/1_000_000.0)*rates[0] + (float64(cachedTok)/1_000_000.0)*(rates[0]*0.05)
+	outCost := (float64(outTok+thinkTok) / 1_000_000.0) * rates[1]
+	total := inCost + outCost
+	if tier == "flex" || tier == "batch" {
+		total *= 0.5
+	}
+	return math.Round(total*1e8) / 1e8
+}
+
+// BuildCachedPrefix enforces a strictly deterministic byte-identical prefix FIRST for Gemini 4 implicit context caching.
+func BuildCachedPrefix(skillMarkdown, courseNotation string, retrievedPassages []string) (string, string) {
+	normSkill := strings.TrimSpace(skillMarkdown)
+	normNot := strings.TrimSpace(courseNotation)
+	var validPassages []string
+	for _, p := range retrievedPassages {
+		if tp := strings.TrimSpace(p); tp != "" {
+			validPassages = append(validPassages, tp)
+		}
+	}
+	passagesBlock := "(No retrieved passages)"
+	if len(validPassages) > 0 {
+		passagesBlock = strings.Join(validPassages, "\n\n---\n\n")
+	}
+	prefix := "=== SYSTEM SKILL INSTRUCTIONS ===\n" +
+		normSkill + "\n\n" +
+		"=== COURSE NOTATION & FORMULA SHEET ===\n" +
+		normNot + "\n\n" +
+		"=== RETRIEVED COURSE PASSAGES ===\n" +
+		passagesBlock + "\n" +
+		"=== END STATIC CONTEXT ==="
+
+	sum := sha256.Sum256([]byte(prefix))
+	return prefix, hex.EncodeToString(sum[:])
+}
+
+var fencedJSONRe = regexp.MustCompile("(?i)```(?:json)?\\s*([\\s\\S]*?)```")
+
+func ParseJSONResponse(rawText string) map[string]any {
+	text := strings.TrimSpace(rawText)
+	if text == "" {
+		return map[string]any{}
+	}
+	if m := fencedJSONRe.FindStringSubmatch(text); len(m) > 1 {
+		text = strings.TrimSpace(m[1])
+	}
+	var out map[string]any
+	if json.Unmarshal([]byte(text), &out) == nil && out != nil {
+		return out
+	}
+	start := strings.IndexByte(text, '{')
+	end := strings.LastIndexByte(text, '}')
+	if start >= 0 && end > start {
+		if json.Unmarshal([]byte(text[start:end+1]), &out) == nil && out != nil {
+			return out
+		}
+	}
+	return map[string]any{"raw_text": rawText}
+}
+
+type Router struct {
+	cfg        *config.Settings
+	httpClient *http.Client
+}
+
+func NewRouter(cfg *config.Settings) *Router {
+	return &Router{
+		cfg:        cfg,
+		httpClient: &http.Client{Timeout: 120 * time.Second},
+	}
+}
+
+func (r *Router) GetRuntimeSettings(conn *sql.DB) RuntimeSettings {
+	overrides := make(map[string]string)
+	rows, err := conn.Query("SELECT key, value FROM app_settings")
+	if err == nil {
+		for rows.Next() {
+			var k, v string
+			if rows.Scan(&k, &v) == nil && v != "" {
+				overrides[k] = v
+			}
+		}
+		_ = rows.Close()
+	}
+
+	strOr := func(k, def string) string {
+		if v, ok := overrides[k]; ok && v != "" {
+			return v
+		}
+		return def
+	}
+	maxOut := r.cfg.MaxOutputTokens
+	if v, ok := overrides["max_output_tokens"]; ok {
+		var parsed int
+		if _, err := fmt.Sscanf(v, "%d", &parsed); err == nil {
+			maxOut = parsed
+		}
+	}
+	if maxOut < 256 {
+		maxOut = 256
+	}
+	if maxOut > HardMaxOutputTokens {
+		maxOut = HardMaxOutputTokens
+	}
+	esc := r.cfg.EscalateOnSympyFail
+	if v, ok := overrides["escalate_on_sympy_fail"]; ok {
+		lv := strings.ToLower(v)
+		esc = lv == "true" || lv == "1" || lv == "yes"
+	}
+
+	return RuntimeSettings{
+		GeminiAPIKey:              strOr("gemini_api_key", r.cfg.GeminiAPIKey),
+		OCRProvider:               strOr("ocr_provider", r.cfg.OCRProvider),
+		OllamaBaseURL:             strOr("ollama_base_url", r.cfg.OllamaBaseURL),
+		OCRModel:                  strOr("ocr_model", r.cfg.OCRModel),
+		OpenAICompatBaseURL:       strOr("openai_compat_base_url", r.cfg.OpenAICompatBaseURL),
+		OpenAICompatAPIKey:        strOr("openai_compat_api_key", r.cfg.OpenAICompatAPIKey),
+		SolutionModel:             strOr("solution_model", r.cfg.SolutionModel),
+		SolutionThinkingLevel:     strOr("solution_thinking_level", r.cfg.SolutionThinkingLevel),
+		EscalateOnSympyFail:       esc,
+		SocraticHintModel:         strOr("socratic_hint_model", r.cfg.SocraticHintModel),
+		SocraticHintThinkingLevel: strOr("socratic_hint_thinking_level", r.cfg.SocraticHintThinkingLevel),
+		GraderStandardModel:       strOr("grader_standard_model", r.cfg.GraderStandardModel),
+		GraderHardModel:           strOr("grader_hard_model", r.cfg.GraderHardModel),
+		TranscriberModel:          strOr("transcriber_model", r.cfg.TranscriberModel),
+		ScorerModel:               strOr("scorer_model", r.cfg.ScorerModel),
+		ScorerFallbackModel:       strOr("scorer_fallback_model", r.cfg.ScorerFallbackModel),
+		ScorerTier:                strOr("scorer_tier", r.cfg.ScorerTier),
+		MaxOutputTokens:           maxOut,
+	}
+}
+
+func resolveSlot(cfg RuntimeSettings, slot, thinkingOverride, tierOverride string) (primary, fallback, effThinking, effTier string) {
+	pick := func(a, b string) string {
+		if a != "" {
+			return a
+		}
+		return b
+	}
+	switch slot {
+	case "solution":
+		return cfg.SolutionModel, "", pick(thinkingOverride, pick(cfg.SolutionThinkingLevel, "medium")), pick(tierOverride, "standard")
+	case "socratic_hint":
+		return cfg.SocraticHintModel, "", pick(thinkingOverride, pick(cfg.SocraticHintThinkingLevel, "high")), pick(tierOverride, "standard")
+	case "grader_hard":
+		return cfg.GraderHardModel, "", pick(thinkingOverride, "medium"), pick(tierOverride, "standard")
+	case "grader_standard":
+		return cfg.GraderStandardModel, "", pick(thinkingOverride, "medium"), pick(tierOverride, "standard")
+	case "transcriber":
+		return cfg.TranscriberModel, "", pick(thinkingOverride, "low"), pick(tierOverride, "standard")
+	default:
+		return cfg.ScorerModel, cfg.ScorerFallbackModel, pick(thinkingOverride, "medium"), pick(tierOverride, pick(cfg.ScorerTier, "flex"))
+	}
+}
+
+func (r *Router) logUsage(
+	conn *sql.DB,
+	taskType, model, tier, thinkingLevel string,
+	inTok, cachedTok, outTok, thinkTok int,
+	costUSD float64,
+	prefixHash string,
+	courseID, problemID, attemptID *int,
+	latencyMs int,
+) {
+	_, _ = conn.Exec(`
+		INSERT INTO api_usage_ledger (
+			task_type, model, tier, thinking_level, input_tokens, cached_input_tokens,
+			output_tokens, thinking_tokens, cost_usd, prefix_hash,
+			course_id, problem_id, attempt_id, latency_ms, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, taskType, model, tier, thinkingLevel, inTok, cachedTok, outTok, thinkTok, costUSD, prefixHash,
+		courseID, problemID, attemptID, latencyMs, db.UtcNowISO())
+}
+
+func mimeFromExt(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	default:
+		return "image/png"
+	}
+}
+
+func buildGeminiParts(prompt string, imagePaths []string) []map[string]any {
+	parts := []map[string]any{{"text": prompt}}
+	for _, p := range imagePaths {
+		if p == "" {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		parts = append(parts, map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mimeFromExt(p),
+				"data":     base64.StdEncoding.EncodeToString(b),
+			},
+		})
+	}
+	return parts
+}
+
+func buildGeminiPayload(prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string, includeThinking bool) map[string]any {
+	genCfg := map[string]any{
+		"maxOutputTokens": min(maxOut, HardMaxOutputTokens),
+	}
+	if responseMime != "" {
+		genCfg["responseMimeType"] = responseMime
+	}
+	if includeThinking && thinkingLevel != "" && thinkingLevel != "none" {
+		genCfg["thinkingConfig"] = map[string]any{
+			"thinkingLevel": strings.ToUpper(thinkingLevel),
+		}
+	}
+	return map[string]any{
+		"contents": []map[string]any{
+			{
+				"role":  "user",
+				"parts": buildGeminiParts(prompt, imagePaths),
+			},
+		},
+		"generationConfig": genCfg,
+	}
+}
+
+type geminiResponse struct {
+	Candidates []struct {
+		Content struct {
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"content"`
+	} `json:"candidates"`
+	UsageMetadata struct {
+		PromptTokenCount        int `json:"promptTokenCount"`
+		CachedContentTokenCount int `json:"cachedContentTokenCount"`
+		CandidatesTokenCount    int `json:"candidatesTokenCount"`
+		ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+	} `json:"usageMetadata"`
+}
+
+func extractGeminiText(g geminiResponse) string {
+	if len(g.Candidates) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, p := range g.Candidates[0].Content.Parts {
+		sb.WriteString(p.Text)
+	}
+	return sb.String()
+}
+
+func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string) (string, int, int, int, int, error) {
+	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+
+	doReq := func(includeThinking bool) (*http.Response, []byte, error) {
+		body, _ := json.Marshal(buildGeminiPayload(prompt, imagePaths, thinkingLevel, maxOut, responseMime, includeThinking))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			return nil, nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := r.httpClient.Do(req)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer resp.Body.Close()
+		rb, err := io.ReadAll(resp.Body)
+		return resp, rb, err
+	}
+
+	resp, rb, err := doReq(true)
+	if err != nil {
+		return "", 0, 0, 0, 0, err
+	}
+	if resp.StatusCode >= 400 && thinkingLevel != "" && thinkingLevel != "none" {
+		// Retry once without thinkingConfig if model rejects thinking_level
+		resp2, rb2, err2 := doReq(false)
+		if err2 == nil {
+			resp, rb = resp2, rb2
+		}
+	}
+	if resp.StatusCode >= 400 {
+		return "", 0, 0, 0, 0, fmt.Errorf("gemini HTTP %d: %s", resp.StatusCode, string(rb))
+	}
+	var parsed geminiResponse
+	if err := json.Unmarshal(rb, &parsed); err != nil {
+		return "", 0, 0, 0, 0, err
+	}
+	u := parsed.UsageMetadata
+	return extractGeminiText(parsed), u.PromptTokenCount, u.CachedContentTokenCount, u.CandidatesTokenCount, u.ThoughtsTokenCount, nil
+}
+
+func (r *Router) callOpenAICompat(ctx context.Context, baseURL, apiKey, model, prompt string, imagePaths []string, maxOut int) (string, int, int, error) {
+	parts := []map[string]any{{"type": "text", "text": prompt}}
+	for _, p := range imagePaths {
+		if b, err := os.ReadFile(p); err == nil {
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": fmt.Sprintf("data:%s;base64,%s", mimeFromExt(p), base64.StdEncoding.EncodeToString(b))},
+			})
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"model":      model,
+		"messages":   []map[string]any{{"role": "user", "content": parts}},
+		"max_tokens": min(maxOut, HardMaxOutputTokens),
+	})
+	endpoint := strings.TrimRight(baseURL, "/") + "/v1/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", 0, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := r.httpClient.Do(req)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return "", 0, 0, fmt.Errorf("openai compat HTTP %d: %s", resp.StatusCode, string(rb))
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(rb, &out); err != nil {
+		return "", 0, 0, err
+	}
+	txt := ""
+	if len(out.Choices) > 0 {
+		txt = out.Choices[0].Message.Content
+	}
+	return txt, out.Usage.PromptTokens, out.Usage.CompletionTokens, nil
+}
+
+func (r *Router) Generate(ctx context.Context, conn *sql.DB, req GenerateRequest) (CallResult, error) {
+	cfg := r.GetRuntimeSettings(conn)
+	maxOut := req.MaxOutputTokens
+	if maxOut <= 0 {
+		maxOut = 8192
+	}
+	maxOut = min(maxOut, min(cfg.MaxOutputTokens, HardMaxOutputTokens))
+	primaryModel, fallbackModel, effThinking, effTier := resolveSlot(cfg, req.Slot, req.ThinkingLevel, req.Tier)
+	fullPrompt := req.StaticPrefix + "\n\n=== CURRENT TASK ===\n" + req.VariablePrompt
+
+	t0 := time.Now()
+	usedModel := primaryModel
+	var textOut string
+	var inTok, cachedTok, outTok, thinkTok int
+
+	if cfg.GeminiAPIKey != "" {
+		var err error
+		textOut, inTok, cachedTok, outTok, thinkTok, err = r.callGemini(
+			ctx, cfg.GeminiAPIKey, primaryModel, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType,
+		)
+		if err != nil {
+			if fallbackModel != "" && fallbackModel != primaryModel {
+				usedModel = fallbackModel
+				textOut, inTok, cachedTok, outTok, thinkTok, err = r.callGemini(
+					ctx, cfg.GeminiAPIKey, fallbackModel, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType,
+				)
+			}
+			if err != nil {
+				return CallResult{}, fmt.Errorf("Gemini call failed (%s): %w", primaryModel, err)
+			}
+		}
+	} else if cfg.OpenAICompatBaseURL != "" {
+		effTier = "local"
+		var err error
+		textOut, inTok, outTok, err = r.callOpenAICompat(
+			ctx, cfg.OpenAICompatBaseURL, cfg.OpenAICompatAPIKey, primaryModel, fullPrompt, req.ImagePaths, maxOut,
+		)
+		if err != nil {
+			return CallResult{}, err
+		}
+	} else {
+		return CallResult{}, fmt.Errorf("No GEMINI_API_KEY (or OPENAI_COMPAT_BASE_URL) configured. Add your key in .env or Settings.")
+	}
+
+	latencyMs := int(time.Since(t0).Milliseconds())
+	costUSD := EstimateCostUSD(usedModel, inTok, cachedTok, outTok, thinkTok, effTier)
+	r.logUsage(conn, req.TaskType, usedModel, effTier, effThinking, inTok, cachedTok, outTok, thinkTok,
+		costUSD, req.PrefixHash, req.CourseID, req.ProblemID, req.AttemptID, latencyMs)
+
+	var parsed map[string]any
+	if req.ResponseMimeType == "application/json" {
+		parsed = ParseJSONResponse(textOut)
+	}
+	return CallResult{
+		Text:              textOut,
+		ParsedJSON:        parsed,
+		Model:             usedModel,
+		Tier:              effTier,
+		ThinkingLevel:     effThinking,
+		InputTokens:       inTok,
+		CachedInputTokens: cachedTok,
+		OutputTokens:      outTok,
+		ThinkingTokens:    thinkTok,
+		CostUSD:           costUSD,
+		PrefixHash:        req.PrefixHash,
+		LatencyMs:         latencyMs,
+	}, nil
+}
+
+func (r *Router) StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateRequest, onEvent func(StreamEvent) error) error {
+	cfg := r.GetRuntimeSettings(conn)
+	maxOut := req.MaxOutputTokens
+	if maxOut <= 0 {
+		maxOut = 4096
+	}
+	maxOut = min(maxOut, min(cfg.MaxOutputTokens, HardMaxOutputTokens))
+	model, _, effThinking, effTier := resolveSlot(cfg, req.Slot, req.ThinkingLevel, "standard")
+	fullPrompt := req.StaticPrefix + "\n\n=== CURRENT TASK ===\n" + req.VariablePrompt
+
+	if cfg.GeminiAPIKey == "" {
+		return fmt.Errorf("No GEMINI_API_KEY configured for streaming.")
+	}
+
+	t0 := time.Now()
+	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s", model, cfg.GeminiAPIKey)
+	body, _ := json.Marshal(buildGeminiPayload(fullPrompt, nil, effThinking, maxOut, "", true))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := r.httpClient.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		rb, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("gemini stream HTTP %d: %s", resp.StatusCode, string(rb))
+	}
+
+	var fullText strings.Builder
+	var inTok, cachedTok, outTok, thinkTok int
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		chunkRaw := strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+		if chunkRaw == "" || chunkRaw == "[DONE]" {
+			continue
+		}
+		var chunk geminiResponse
+		if json.Unmarshal([]byte(chunkRaw), &chunk) != nil {
+			continue
+		}
+		if delta := extractGeminiText(chunk); delta != "" {
+			fullText.WriteString(delta)
+			if err := onEvent(StreamEvent{Event: "delta", Text: delta}); err != nil {
+				return err
+			}
+		}
+		u := chunk.UsageMetadata
+		if u.PromptTokenCount > 0 {
+			inTok = u.PromptTokenCount
+		}
+		if u.CachedContentTokenCount > 0 {
+			cachedTok = u.CachedContentTokenCount
+		}
+		if u.CandidatesTokenCount > 0 {
+			outTok = u.CandidatesTokenCount
+		}
+		if u.ThoughtsTokenCount > 0 {
+			thinkTok = u.ThoughtsTokenCount
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+
+	latencyMs := int(time.Since(t0).Milliseconds())
+	costUSD := EstimateCostUSD(model, inTok, cachedTok, outTok, thinkTok, effTier)
+	r.logUsage(conn, req.TaskType, model, effTier, effThinking, inTok, cachedTok, outTok, thinkTok,
+		costUSD, req.PrefixHash, req.CourseID, req.ProblemID, nil, latencyMs)
+
+	return onEvent(StreamEvent{
+		Event:         "done",
+		FullText:      fullText.String(),
+		Model:         model,
+		ThinkingLevel: effThinking,
+		CostUSD:       costUSD,
+		LatencyMs:     latencyMs,
+	})
+}

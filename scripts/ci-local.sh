@@ -8,9 +8,10 @@ if [ "${1:-}" = "--deploy" ]; then
   DEPLOY=true
 fi
 
-echo "=== 1. Backend Pytest Suite ==="
+echo "=== 1. Backend Go Test Suite ==="
 cd "$ROOT_DIR/backend"
-.venv/bin/pytest -v
+go test -v ./...
+go build ./cmd/server
 
 echo "=== 2. Frontend Typecheck & Production Build ==="
 cd "$ROOT_DIR/frontend"

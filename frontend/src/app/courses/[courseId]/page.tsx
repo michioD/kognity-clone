@@ -4,19 +4,18 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
+  AlertCircle,
   ArrowLeft,
-  Clock,
+  BookOpen,
+  CheckCircle2,
   Cpu,
-  FileText,
   Loader2,
   PlusCircle,
   Scissors,
   Sparkles,
   Upload,
+  Wrench,
   Zap,
-  AlertCircle,
-  CheckCircle2,
-  BookOpen,
 } from "lucide-react";
 import { apiFetch, CourseAccordionDetail, SubtopicSummary } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
@@ -36,6 +35,7 @@ export default function CourseAccordionPage() {
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
+  const [showTools, setShowTools] = useState(false);
   const [showSnipper, setShowSnipper] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
@@ -160,8 +160,8 @@ export default function CourseAccordionPage() {
       );
       setActionMsg(
         created.length > 0
-          ? `Generated ${created.length} parameterized drill(s) at $0.00 API cost.`
-          : "No new drills added (course may not have deterministic drill generators yet)."
+          ? `Generated ${created.length} parameterized drill(s) ($0.00).`
+          : "No new drills added."
       );
       await loadCourse();
     } catch (e: unknown) {
@@ -210,22 +210,22 @@ export default function CourseAccordionPage() {
     return (
       <div className="py-16 flex items-center justify-center gap-2 text-sm text-slate-500 dark:text-slate-400">
         <Loader2 className="w-5 h-5 animate-spin" />
-        Loading course topics...
+        Loading course...
       </div>
     );
   }
 
   if (!course) {
     return (
-      <div className="space-y-4">
+      <div className="max-w-3xl mx-auto space-y-4">
         <Link
           href="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
         >
           <ArrowLeft className="w-4 h-4" />
-          Back to Courses
+          Courses
         </Link>
-        <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-sm text-rose-700 dark:text-rose-300">
+        <div className="p-4 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-sm text-rose-700 dark:text-rose-300">
           {error || "Course not found."}
         </div>
       </div>
@@ -233,105 +233,81 @@ export default function CourseAccordionPage() {
   }
 
   return (
-    <div className="space-y-6">
-      {/* Breadcrumb */}
-      <div className="flex items-center justify-between gap-4">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          All Courses
-        </Link>
-        {course.notation_sheet && (
-          <button
-            type="button"
-            onClick={() => setShowNotation((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            {showNotation ? "Hide Notation Sheet" : "Course Notation Sheet"}
-          </button>
-        )}
-      </div>
+    <div className="max-w-3xl mx-auto space-y-6">
+      <Link
+        href="/"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+      >
+        <ArrowLeft className="w-3.5 h-3.5" />
+        Courses
+      </Link>
 
-      {/* Course Top Bar */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-mono font-semibold">
-                {course.code}
-              </span>
-              <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                {course.title}
-              </h1>
-            </div>
-            {course.description && (
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                {course.description}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400 pt-1">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5" />
-                {course.hours_spent.toFixed(1)} hrs spent
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <FileText className="w-3.5 h-3.5" />
-                {course.documents.length} source file(s)
-              </span>
-              <span className="font-medium text-slate-700 dark:text-slate-300">
-                Easy {course.easy_conquered}/{course.easy_total} · Medium{" "}
-                {course.medium_conquered}/{course.medium_total} · Hard{" "}
-                {course.hard_conquered}/{course.hard_total}
-              </span>
-            </div>
-          </div>
-
-          <div className="lg:w-80 shrink-0">
-            <StrengthBar
-              masteryPct={course.mastery_pct}
-              label="Course Mastery"
-            />
-          </div>
+      {/* Clean Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-mono font-semibold shrink-0">
+            {course.code}
+          </span>
+          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+            {course.title}
+          </h1>
         </div>
 
-        {/* Action Toolbar */}
-        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <div className="flex items-center gap-4 shrink-0">
+          <div className="w-44 sm:w-52">
+            <StrengthBar masteryPct={course.mastery_pct} label="Course mastery" compact />
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowTools((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+              showTools
+                ? "border-slate-400 bg-slate-100 text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            Tools
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Secondary Tools Panel (closed by default) */}
+      {showTools && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleCalibrateBatch}
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900"
           >
             {busyAction === "calibrate" ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            Calibrate Unscored Bank (Flex/Batch)
+            Calibrate Bank (Flex/Batch)
           </button>
 
           <button
             type="button"
             onClick={handleConvertOcr}
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             {busyAction === "ocr" ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Cpu className="w-3.5 h-3.5" />
             )}
-            Convert Bank Locally ($0)
+            Convert OCR ($0)
           </button>
 
           <button
             type="button"
             onClick={handleGenerateDrills}
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             {busyAction === "drills" ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -344,7 +320,7 @@ export default function CourseAccordionPage() {
           <button
             type="button"
             onClick={() => setUploadOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <Upload className="w-3.5 h-3.5" />
             Upload Materials
@@ -353,11 +329,7 @@ export default function CourseAccordionPage() {
           <button
             type="button"
             onClick={() => setShowManualForm((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              showManualForm
-                ? "border-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
-                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
-            }`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <PlusCircle className="w-3.5 h-3.5" />
             Paste Textbook Exercise
@@ -366,39 +338,41 @@ export default function CourseAccordionPage() {
           <button
             type="button"
             onClick={() => setShowSnipper((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              showSnipper
-                ? "border-amber-400 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
-                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
-            }`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <Scissors className="w-3.5 h-3.5" />
             PDF Snipper ({pdfDocs.length})
           </button>
-        </div>
-      </div>
 
-      {/* Feedback Banners */}
+          {course.notation_sheet && (
+            <button
+              type="button"
+              onClick={() => setShowNotation((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Notation Sheet
+            </button>
+          )}
+        </div>
+      )}
+
       {actionMsg && (
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-sm text-emerald-800 dark:text-emerald-200">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>{actionMsg}</span>
         </div>
       )}
 
       {error && (
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-sm text-rose-700 dark:text-rose-300">
-          <AlertCircle className="w-4 h-4 shrink-0" />
+        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
-      {/* Notation Sheet */}
       {showNotation && course.notation_sheet && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">
-            Course Notation &amp; Formula Prefix (Cached Across Agent Calls)
-          </h2>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-4">
           <pre className="text-xs font-mono whitespace-pre-wrap text-slate-700 dark:text-slate-300">
             {course.notation_sheet}
           </pre>
@@ -409,10 +383,10 @@ export default function CourseAccordionPage() {
       {showManualForm && (
         <form
           onSubmit={handleManualSubmit}
-          className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
         >
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               Paste Textbook Exercise
             </h2>
             <button
@@ -434,8 +408,8 @@ export default function CourseAccordionPage() {
                 required
                 value={manualTitle}
                 onChange={(e) => setManualTitle(e.target.value)}
-                placeholder="e.g., Sutton & Barto Ex 3.12 — Bellman Optimality"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                placeholder="e.g., Sutton & Barto Ex 3.12"
+                className="w-full px-3 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
 
@@ -446,7 +420,7 @@ export default function CourseAccordionPage() {
               <select
                 value={manualSubtopicId}
                 onChange={(e) => setManualSubtopicId(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                className="w-full px-3 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               >
                 {allSubtopics.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -459,14 +433,14 @@ export default function CourseAccordionPage() {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Conceptual Tier
+                  Tier
                 </label>
                 <select
                   value={manualTier}
                   onChange={(e) =>
                     setManualTier(e.target.value as "easy" | "medium" | "hard")
                   }
-                  className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                  className="w-full px-2 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                 >
                   <option value="easy">Easy</option>
                   <option value="medium">Medium</option>
@@ -483,7 +457,7 @@ export default function CourseAccordionPage() {
                   max={180}
                   value={manualMinutes}
                   onChange={(e) => setManualMinutes(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                  className="w-full px-2 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                 />
               </div>
             </div>
@@ -499,19 +473,19 @@ export default function CourseAccordionPage() {
                 value={manualNotation}
                 onChange={(e) => setManualNotation(e.target.value)}
                 placeholder="e.g., \\gamma \\in [0, 1), v_*(s)"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                className="w-full px-3 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Canonical Answer (optional deterministic match)
+                Canonical Answer (optional)
               </label>
               <input
                 type="text"
                 value={manualCanonical}
                 onChange={(e) => setManualCanonical(e.target.value)}
-                placeholder="e.g., 0.75 or R + gamma * max_a Q(s', a)"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                placeholder="e.g., 0.75"
+                className="w-full px-3 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
           </div>
@@ -526,7 +500,7 @@ export default function CourseAccordionPage() {
               value={manualMarkdown}
               onChange={(e) => setManualMarkdown(e.target.value)}
               placeholder="Paste the problem text and use $...$ or $$...$$ for LaTeX expressions..."
-              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+              className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
             />
           </div>
 
@@ -534,14 +508,14 @@ export default function CourseAccordionPage() {
             <button
               type="button"
               onClick={() => setShowManualForm(false)}
-              className="px-3 py-1.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+              className="px-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={busyAction === "manual"}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-60"
             >
               {busyAction === "manual" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Save Exercise
@@ -552,21 +526,16 @@ export default function CourseAccordionPage() {
 
       {/* PDF Drag-to-Crop Snipper */}
       {showSnipper && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                PDF Drag-to-Crop Exercise Snipper
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Drag over any multi-column exam problem or diagram to crop it directly into a subtopic.
-              </p>
-            </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              PDF Drag-to-Crop Snipper
+            </h2>
             {pdfDocs.length > 0 && (
               <select
                 value={selectedPdf?.id ?? ""}
                 onChange={(e) => setSelectedDocId(Number(e.target.value))}
-                className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                className="px-2.5 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               >
                 {pdfDocs.map((doc) => (
                   <option key={doc.id} value={doc.id}>
@@ -584,8 +553,8 @@ export default function CourseAccordionPage() {
               onCropCreated={() => loadCourse()}
             />
           ) : (
-            <div className="text-sm text-slate-500 dark:text-slate-400 py-4">
-              No PDF files ingested for this course yet. Upload PDFs via &ldquo;Upload Materials&rdquo; or drop them into your course-dir folder.
+            <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
+              No PDF files ingested for this course yet.
             </div>
           )}
         </div>

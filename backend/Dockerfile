@@ -1,9 +1,19 @@
+FROM golang:1.26-bookworm AS builder
+
+WORKDIR /src/backend
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+COPY backend/cmd ./cmd
+COPY backend/internal ./internal
+RUN CGO_ENABLED=0 go build -o /out/cognity-server ./cmd/server
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    HOME=/tmp
+    HOME=/tmp \
+    PORT=8000
 
 WORKDIR /app/backend
 
@@ -13,13 +23,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY backend/pyproject.toml /app/backend/pyproject.toml
-COPY backend/app /app/backend/app
+COPY backend/workers/requirements.txt /app/backend/workers/requirements.txt
+RUN pip install --upgrade pip && pip install -r /app/backend/workers/requirements.txt
 
-RUN pip install --upgrade pip && pip install .
-
-WORKDIR /app/backend
+COPY backend/workers /app/backend/workers
+COPY --from=builder /out/cognity-server /app/backend/cognity-server
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--loop", "uvloop", "--http", "httptools"]
+CMD ["/app/backend/cognity-server"]

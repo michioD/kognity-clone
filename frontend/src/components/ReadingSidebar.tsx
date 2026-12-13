@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { BookOpen, Film, FileText, Tag, X } from "lucide-react";
+import { X } from "lucide-react";
 import { AssignedReadingOut, KeyWordKC } from "@/lib/api";
 
 interface ReadingSidebarProps {
@@ -14,76 +14,75 @@ export function ReadingSidebar({ keyWords, assignedReadings, onFilterKc }: Readi
   const [activeReader, setActiveReader] = useState<AssignedReadingOut | null>(null);
 
   return (
-    <aside className="space-y-4">
-      {/* Key Words in this problem */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-3">
-          <Tag className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-          Key Words in this problem:
-        </h2>
-        {keyWords.length === 0 ? (
-          <p className="text-xs text-slate-400 dark:text-slate-500">No Knowledge Components tagged yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {keyWords.map((kc) => {
-              const pct = Math.round(kc.mastery_score * 100);
-              return (
-                <li key={kc.kc_id}>
+    <aside>
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+        {/* Key Words in this problem */}
+        <div className="space-y-2">
+          <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Key Words in this problem:
+          </h2>
+          {keyWords.length === 0 ? (
+            <p className="text-xs text-slate-400 dark:text-slate-500">None tagged yet.</p>
+          ) : (
+            <ul className="space-y-1">
+              {keyWords.map((kc) => {
+                const pct = Math.round(kc.mastery_score * 100);
+                return (
+                  <li key={kc.kc_id}>
+                    <button
+                      type="button"
+                      onClick={() => onFilterKc?.(kc.slug)}
+                      className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors"
+                      title="Click to filter related easy problems for this concept"
+                    >
+                      <span className="truncate">• {kc.name}</span>
+                      <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                        {pct}%
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Assigned reading to understand this problem */}
+        <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2">
+          <h2 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Assigned reading to understand this problem:
+          </h2>
+          {assignedReadings.length === 0 ? (
+            <p className="text-xs text-slate-400 dark:text-slate-500">
+              No reading slices linked yet.
+            </p>
+          ) : (
+            <ul className="space-y-1">
+              {assignedReadings.map((rd) => (
+                <li key={rd.id}>
                   <button
                     type="button"
-                    onClick={() => onFilterKc?.(kc.slug)}
-                    className="w-full text-left flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs hover:border-blue-400 hover:bg-blue-50/50 dark:border-slate-800 dark:bg-slate-800/70 dark:hover:border-blue-500 transition"
-                    title="Click to filter related Easy remediation problems for this concept"
+                    onClick={() => setActiveReader(rd)}
+                    className="w-full rounded px-1.5 py-1 text-left text-xs text-blue-600 hover:bg-slate-100 hover:underline dark:text-blue-400 dark:hover:bg-slate-800 transition-colors truncate"
                   >
-                    <span className="font-semibold text-slate-800 dark:text-slate-100">• {kc.name}</span>
-                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{pct}%</span>
+                    • {rd.label}
                   </button>
                 </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-
-      {/* Assigned reading to understand this problem */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-3">
-          <BookOpen className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-          Assigned reading to understand this problem:
-        </h2>
-        {assignedReadings.length === 0 ? (
-          <p className="text-xs text-slate-400 dark:text-slate-500">
-            No course textbook slices linked yet. Add PDFs or media in Course View.
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {assignedReadings.map((rd) => (
-              <li key={rd.id}>
-                <button
-                  type="button"
-                  onClick={() => setActiveReader(rd)}
-                  className="w-full text-left flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-blue-700 hover:border-blue-400 hover:bg-blue-50/60 dark:border-slate-800 dark:bg-slate-800/70 dark:text-blue-300 dark:hover:border-blue-500 transition"
-                >
-                  {rd.reading_type === "media" ? (
-                    <Film className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{rd.label}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
 
       {/* Inline Dynamic PDF Slice / Media Reader Modal */}
       {activeReader && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-[1px]">
-          <div className="flex h-[88vh] w-full max-w-5xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{activeReader.label}</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {activeReader.label}
+                </h3>
                 <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                   {activeReader.source_file}
                 </p>
@@ -102,7 +101,7 @@ export function ReadingSidebar({ keyWords, assignedReadings, onFilterKc }: Readi
                   <video
                     controls
                     src={`${activeReader.url}#t=${Math.floor(activeReader.start_sec || 0)}`}
-                    className="max-h-full max-w-full rounded-xl border border-slate-300 dark:border-slate-700"
+                    className="max-h-full max-w-full rounded-lg border border-slate-300 dark:border-slate-700"
                   />
                 </div>
               ) : (

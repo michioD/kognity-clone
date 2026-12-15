@@ -67,8 +67,8 @@ func (s *Server) handleCreateCourse(w http.ResponseWriter, r *http.Request) {
 	}
 	nowISO := db.UtcNowISO()
 	res, err := s.DB.Exec(`
-		INSERT INTO courses (slug, code, title, description, notation_sheet, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO courses (slug, code, title, description, source_folder, notation_sheet, created_at, updated_at)
+		VALUES (?, ?, ?, ?, '', ?, ?, ?)
 	`, slug, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Title), req.Description, req.NotationSheet, nowISO, nowISO)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -77,10 +77,6 @@ func (s *Server) handleCreateCourse(w http.ResponseWriter, r *http.Request) {
 	cid64, _ := res.LastInsertId()
 	courseID := int(cid64)
 
-	tRes, _ := s.DB.Exec("INSERT INTO topics (course_id, slug, title, description, order_index) VALUES (?, 'topic-1', 'Topic 1: Core Concepts', '', 0)", courseID)
-	tid, _ := tRes.LastInsertId()
-	_, _ = s.DB.Exec("INSERT INTO subtopics (course_id, topic_id, slug, title, order_index) VALUES (?, ?, 'topic-1-1', '1.1 Foundations', 0)", courseID, tid)
-	_, _ = s.DB.Exec("INSERT INTO knowledge_components (course_id, slug, name) VALUES (?, 'core-foundations', 'Core Foundations')", courseID)
 	_ = mastery.RecomputeCourseRollups(s.DB, courseID, 0.0)
 
 	courses, _ := mastery.GetCourseRollupsFast(s.DB, 0.0)
@@ -103,8 +99,8 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 	simDays := queryFloat(r, "simulate_days", 0.0, 0.0, 30.0)
 
 	type tRow struct {
-		id, orderIdx        int
-		slug, title, desc   string
+		id, orderIdx      int
+		slug, title, desc string
 	}
 	var topics []tRow
 	tRows, _ := s.readConn().Query("SELECT id, slug, title, description, order_index FROM topics WHERE course_id = ? ORDER BY order_index ASC, id ASC", courseID)
@@ -333,12 +329,12 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 	}
 
 	var docs []models.CourseDocumentOut
-	dRows, _ := s.readConn().Query("SELECT id, course_id, relative_path, file_type, page_count, size_bytes, toc_json, ingested_at FROM course_documents WHERE course_id = ? ORDER BY relative_path ASC", courseID)
+	dRows, _ := s.readConn().Query("SELECT id, course_id, relative_path, file_type, page_count, size_bytes, toc_json, ingested_at, sha256 FROM course_documents WHERE course_id = ? ORDER BY relative_path ASC", courseID)
 	if dRows != nil {
 		for dRows.Next() {
 			var d models.CourseDocumentOut
 			var tocJSON string
-			if dRows.Scan(&d.ID, &d.CourseID, &d.RelativePath, &d.FileType, &d.PageCount, &d.SizeBytes, &tocJSON, &d.IngestedAt) == nil {
+			if dRows.Scan(&d.ID, &d.CourseID, &d.RelativePath, &d.FileType, &d.PageCount, &d.SizeBytes, &tocJSON, &d.IngestedAt, &d.SHA256) == nil {
 				_ = json.Unmarshal([]byte(tocJSON), &d.TOC)
 				if d.TOC == nil {
 					d.TOC = []map[string]any{}

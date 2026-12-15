@@ -7,10 +7,11 @@ import { AssignedReadingOut, KeyWordKC } from "@/lib/api";
 interface ReadingSidebarProps {
   keyWords: KeyWordKC[];
   assignedReadings: AssignedReadingOut[];
+  selected?: string | null;
   onFilterKc?: (kcSlug: string) => void;
 }
 
-export function ReadingSidebar({ keyWords, assignedReadings, onFilterKc }: ReadingSidebarProps) {
+export function ReadingSidebar({ keyWords, assignedReadings, onFilterKc, selected }: ReadingSidebarProps) {
   const [activeReader, setActiveReader] = useState<AssignedReadingOut | null>(null);
 
   return (
@@ -31,6 +32,7 @@ export function ReadingSidebar({ keyWords, assignedReadings, onFilterKc }: Readi
                   <li key={kc.kc_id}>
                     <button
                       type="button"
+                      aria-pressed={selected === kc.slug}
                       onClick={() => onFilterKc?.(kc.slug)}
                       className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors"
                       title="Click to filter related easy problems for this concept"

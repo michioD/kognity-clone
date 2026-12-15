@@ -154,10 +154,23 @@ func TestGetProblemIncludesSubtopicSiblingsAndNonBlockingOCR(t *testing.T) {
 	var course models.CourseSummary
 	_ = json.NewDecoder(wPost.Body).Decode(&course)
 
-	var topicID, subtopicID int
-	if err := conn.QueryRow("SELECT id, topic_id FROM subtopics WHERE course_id = ? LIMIT 1", course.ID).Scan(&subtopicID, &topicID); err != nil {
-		t.Fatal(err)
+	topicResp := doReq(h, http.MethodPost, fmt.Sprintf("/api/courses/%d/topics", course.ID), map[string]string{"title": "Foundations"})
+	if topicResp.Code != http.StatusCreated {
+		t.Fatalf("create topic: %s", topicResp.Body.String())
 	}
+	var topic struct {
+		ID int `json:"id"`
+	}
+	_ = json.NewDecoder(topicResp.Body).Decode(&topic)
+	subResp := doReq(h, http.MethodPost, fmt.Sprintf("/api/topics/%d/subtopics", topic.ID), map[string]string{"title": "Basics"})
+	if subResp.Code != http.StatusCreated {
+		t.Fatalf("create subtopic: %s", subResp.Body.String())
+	}
+	var sub struct {
+		ID int `json:"id"`
+	}
+	_ = json.NewDecoder(subResp.Body).Decode(&sub)
+	topicID, subtopicID := topic.ID, sub.ID
 
 	now := db.UtcNowISO()
 	res1, err := conn.Exec(`
@@ -192,8 +205,8 @@ func TestGetProblemIncludesSubtopicSiblingsAndNonBlockingOCR(t *testing.T) {
 	if err := json.NewDecoder(wProb.Body).Decode(&detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.OCRStatus != "pending" {
-		t.Fatalf("Expected immediate non-blocking ocr_status='pending', got %q", detail.OCRStatus)
+	if detail.OCRStatus != "pending" && detail.OCRStatus != "not_needed" {
+		t.Fatalf("Expected immediate non-blocking ocr_status ('pending' or 'not_needed'), got %q", detail.OCRStatus)
 	}
 	if len(detail.SubtopicProblems) != 2 {
 		t.Fatalf("Expected 2 subtopic_problems embedded in ProblemDetailOut, got %d", len(detail.SubtopicProblems))
@@ -211,5 +224,82 @@ func TestGetProblemIncludesSubtopicSiblingsAndNonBlockingOCR(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestChunkedCourseUploadHTTP(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Load()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.CourseDir = filepath.Join(tmp, "course-dir")
+	cfg.SkillsDir = filepath.Join(tmp, "skills")
+
+	conn, err := db.InitDB(filepath.Join(tmp, "chunk_upload.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	sympy := workers.NewWarmSymPyWorker(cfg.PythonExecutable(), cfg.WorkersDir())
+	pdfHelper := workers.NewPDFHelper(cfg.PythonExecutable(), cfg.WorkersDir())
+	h := NewServer(conn, cfg, sympy, pdfHelper, llm.NewRouter(cfg)).Handler()
+
+	// 1. Init chunked upload
+	wInit := doReq(h, http.MethodPost, "/api/uploads/course/init", map[string]any{
+		"fields": map[string]string{
+			"course_code":  "RL101",
+			"course_title": "Reinforcement Learning",
+		},
+		"mode":  "files",
+		"paths": []string{"notes.md"},
+	})
+	if wInit.Code != 200 {
+		t.Fatalf("init failed: status=%d body=%s", wInit.Code, wInit.Body.String())
+	}
+	var initResp struct {
+		UploadID string `json:"upload_id"`
+	}
+	_ = json.NewDecoder(wInit.Body).Decode(&initResp)
+	if len(initResp.UploadID) != 32 {
+		t.Fatalf("expected 32-char upload_id, got %q", initResp.UploadID)
+	}
+
+	// 2. Upload chunk 0, duplicate retry of chunk 0, and chunk 1
+	sendChunk := func(idx int, data string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			fmt.Sprintf("/api/uploads/course/chunk?upload_id=%s&part=file_0&index=%d", initResp.UploadID, idx),
+			bytes.NewBufferString(data),
+		)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	if w0 := sendChunk(0, "# Intro\n"); w0.Code != 200 {
+		t.Fatalf("chunk 0 failed: status=%d body=%s", w0.Code, w0.Body.String())
+	}
+	if wDup := sendChunk(0, "# Intro\n"); wDup.Code != 200 {
+		t.Fatalf("duplicate chunk 0 retry failed: status=%d body=%s", wDup.Code, wDup.Body.String())
+	}
+	if w1 := sendChunk(1, "Bellman equations."); w1.Code != 200 {
+		t.Fatalf("chunk 1 failed: status=%d body=%s", w1.Code, w1.Body.String())
+	}
+
+	// 3. Complete chunked upload
+	wDone := doReq(h, http.MethodPost, "/api/uploads/course/complete", map[string]string{
+		"upload_id": initResp.UploadID,
+	})
+	if wDone.Code != 200 {
+		t.Fatalf("complete failed: status=%d body=%s", wDone.Code, wDone.Body.String())
+	}
+	var doneResp struct {
+		JobID      string `json:"job_id"`
+		CourseSlug string `json:"course_slug"`
+		FileCount  int    `json:"file_count"`
+	}
+	_ = json.NewDecoder(wDone.Body).Decode(&doneResp)
+	if doneResp.JobID == "" || doneResp.FileCount != 1 || doneResp.CourseSlug != "rl101" {
+		t.Fatalf("unexpected complete response: %+v", doneResp)
 	}
 }

@@ -56,6 +56,7 @@ type sliceCacheItem struct {
 type PDFHelper struct {
 	pythonBin  string
 	scriptPath string
+	session    *pdfProcess
 
 	cacheMu sync.Mutex
 	cache   map[string]*list.Element
@@ -73,9 +74,65 @@ func NewPDFHelper(pythonBin, workersDir string) *PDFHelper {
 	}
 }
 
+// Session creates a lazy, single-consumer worker for a sequence of PDF operations.
+// The caller owns the session and closes it when the folder finishes.
+func (h *PDFHelper) Session() *PDFHelper {
+	return &PDFHelper{pythonBin: h.pythonBin, scriptPath: h.scriptPath, session: &pdfProcess{}}
+}
+
+type pdfProcess struct {
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output *json.Decoder
+}
+
+func (h *PDFHelper) Close() {
+	p := h.session
+	if p != nil && p.cmd != nil {
+		p.input.Close()
+		p.cmd.Wait()
+		*p = pdfProcess{}
+	}
+}
+
+func (h *PDFHelper) request(req map[string]any) ([]byte, error) {
+	p := h.session
+	if p.cmd == nil {
+		cmd := exec.Command(h.pythonBin, h.scriptPath, "--stream")
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			in.Close()
+			return nil, err
+		}
+		if err = cmd.Start(); err != nil {
+			in.Close()
+			out.Close()
+			return nil, err
+		}
+		p.cmd, p.input, p.output = cmd, in, json.NewDecoder(out)
+	}
+	var raw json.RawMessage
+	err := json.NewEncoder(p.input).Encode(req)
+	if err == nil {
+		err = p.output.Decode(&raw)
+	}
+	if err != nil {
+		p.cmd.Process.Kill()
+		h.Close()
+	}
+	return raw, err
+}
+
 func (h *PDFHelper) runPythonOp(req map[string]any) ([]byte, error) {
 	if _, err := os.Stat(h.scriptPath); err != nil {
 		return nil, err
+	}
+	if h.session != nil && req["op"] != "transcribe_media" {
+		return h.request(req)
 	}
 	payload, _ := json.Marshal(req)
 	cmd := exec.Command(h.pythonBin, h.scriptPath)
@@ -203,6 +260,11 @@ func (h *PDFHelper) RenderPagePNG(pdfPath string, pageNumber, dpi int) ([]byte, 
 }
 
 func (h *PDFHelper) CropExercisesAuto(pdfPath, courseSlug, relPDFPath, cropsDir string, maxCrops int) []ExtractedCrop {
+	crops, _ := h.ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir, maxCrops)
+	return crops
+}
+
+func (h *PDFHelper) ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir string, maxCrops int) ([]ExtractedCrop, error) {
 	raw, err := h.runPythonOp(map[string]any{
 		"op":           "crop_auto",
 		"pdf_path":     pdfPath,
@@ -213,16 +275,20 @@ func (h *PDFHelper) CropExercisesAuto(pdfPath, courseSlug, relPDFPath, cropsDir 
 		"dpi":          150,
 	})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var resp struct {
-		Ok    bool            `json:"ok"`
+		Ok    bool `json:"ok"`
+		Error string
 		Crops []ExtractedCrop `json:"crops"`
 	}
-	if json.Unmarshal(raw, &resp) == nil && resp.Ok {
-		return resp.Crops
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
 	}
-	return nil
+	if !resp.Ok {
+		return nil, fmt.Errorf("crop extraction failed: %s", resp.Error)
+	}
+	return resp.Crops, nil
 }
 
 func (h *PDFHelper) CropManualRegion(pdfPath, courseSlug, relPDFPath, cropsDir string, pageNumber int, x0, y0, x1, y1 float64, title string) (*ExtractedCrop, error) {

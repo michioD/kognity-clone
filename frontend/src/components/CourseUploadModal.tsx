@@ -1,150 +1,203 @@
 "use client";
 
-import React, { useState } from "react";
-import { FileArchive, Loader2, Plus, Upload, X, CheckCircle2, AlertCircle } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FolderOpen, FileArchive, Loader2, Plus, Upload, X, CheckCircle2, AlertCircle } from "lucide-react";
+
+import { prepareFolder, sendMaterials } from "@/lib/folderUpload";
+import type { CourseDocumentOut } from "@/lib/api";
+import { Dialog } from "./Dialog";
 
 interface CourseUploadModalProps {
   open: boolean;
   onClose: () => void;
+  documents?: CourseDocumentOut[];
   existingCourseId?: number | null;
   onCompleted: () => void;
+  topicId?: number | null;
 }
 
-export function CourseUploadModal({ open, onClose, existingCourseId = null, onCompleted }: CourseUploadModalProps) {
+export function CourseUploadModal({ open, onClose, existingCourseId = null, documents = [], topicId = null, onCompleted }: CourseUploadModalProps) {
   const [code, setCode] = useState("");
   const [title, setTitle] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [transferDetail, setTransferDetail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (!open) return null;
+  const [indexing, setIndexing] = useState(false);
+  const preparation = useRef<ReturnType<typeof prepareFolder> | null>(null);
+  const controller = useRef<AbortController | null>(null);
+  const stream = useRef<EventSource | null>(null);
+  const totalBytes = useMemo(() => files.reduce((sum, f) => sum + f.size, 0), [files]);
+
+  function formatBytes(bytes: number) {
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function releaseFiles() {
+    controller.current?.abort();
+    preparation.current = null;
+    setFiles([]);
+  }
+
+  useEffect(() => () => {
+    controller.current?.abort();
+    stream.current?.close();
+  }, []);
+
+  function selectFiles(files: FileList | null) {
+    const all = Array.from(files || []);
+    const selected = all.filter(f => /\.(zip|pdf|mp4|mp3|wav|m4a|docx|pptx|md|txt)$/i.test(f.name)
+      && !f.webkitRelativePath.split("/").some(part => part.startsWith(".")));
+    controller.current?.abort();
+    controller.current = new AbortController();
+    preparation.current = prepareFolder(selected, documents, controller.current.signal);
+    setFiles(selected);
+    setProgress(0);
+    setTransferDetail(null);
+    setError(selected.length ? null : "No supported course materials found.");
+    setStatusMsg(null);
+
+  }
+
+  useEffect(() => {
+    if (!open && !busy) {
+      setProgress(0);
+      setStatusMsg(null);
+    }
+  }, [open, busy]);
+
+  if (!open) return indexing || error ? (
+    <div role="status" className="fixed bottom-4 right-4 z-40 max-w-xs rounded-xl border bg-white p-3 text-sm shadow-lg dark:bg-slate-900">
+      {error || statusMsg}
+      {error && <button type="button" className="ml-2 underline" onClick={()=>setError(null)}>Dismiss</button>}
+    </div>
+  ) : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (files.length === 0) return;
+    if (busy || progress === 1 && statusMsg || (existingCourseId ? !files.length : !code.trim() || !title.trim())) return;
     setBusy(true);
     setError(null);
-    setProgress(0.05);
-    setStatusMsg("Uploading files...");
+    setProgress(0);
+    setStatusMsg(files.length ? "Uploading files…" : "Creating course…");
 
     try {
-      const fd = new FormData();
-      if (existingCourseId) {
-        fd.append("course_id", String(existingCourseId));
-      } else {
-        fd.append("course_code", code.trim() || "CUSTOM");
-        fd.append("course_title", title.trim() || code.trim() || "Custom Course");
+      if (!existingCourseId && files.length === 0) {
+        const res = await fetch("/api/courses", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code.trim(), title: title.trim() }) });
+        if (!res.ok) throw new Error(`Could not create course (${res.status})`);
+        setBusy(false); onCompleted(); onClose(); setCode(""); setTitle(""); setStatusMsg(null); return;
       }
-      files.forEach((f) => fd.append("files", f));
-
-      const res = await fetch("/api/uploads/course", { method: "POST", body: fd });
-      if (!res.ok) throw new Error(`Upload failed (${res.status})`);
-      const { job_id } = (await res.json()) as { job_id: string };
-
-      const es = new EventSource(`/api/uploads/jobs/${job_id}/stream`);
-      es.onmessage = (evt) => {
-        try {
-          const data = JSON.parse(evt.data);
-          setProgress(Number(data.progress || 0));
-          setStatusMsg(String(data.message || ""));
-          if (data.status === "completed") {
-            es.close();
-            setBusy(false);
-            onCompleted();
-            setTimeout(() => {
-              onClose();
-              setFiles([]);
-              setCode("");
-              setTitle("");
-              setStatusMsg(null);
-            }, 600);
-          } else if (data.status === "failed") {
-            es.close();
-            setBusy(false);
-            setError(data.error || "Background ingestion failed");
+      const fields: Record<string, string> = existingCourseId
+        ? { course_id: String(existingCourseId) }
+        : { course_code: code.trim(), course_title: title.trim() };
+      if (topicId) fields.topic_id = String(topicId);
+      setStatusMsg("Preparing files…");
+      const folder = await preparation.current;
+      setStatusMsg("Uploading materials…");
+      setTransferDetail(null);
+      const job = await sendMaterials(fields, files, folder, transfer => {
+        setProgress(transfer.fraction);
+        const rate = transfer.bytesPerSecond > 0 ? ` · ${formatBytes(transfer.bytesPerSecond)}/s` : "";
+        setTransferDetail(transfer.stalled
+          ? `${formatBytes(transfer.loaded)} of ${formatBytes(transfer.total)} sent · waiting for the connection`
+          : `${formatBytes(transfer.loaded)} of ${formatBytes(transfer.total)} sent${rate}`);
+      });
+      releaseFiles();
+      setIndexing(true);
+      setStatusMsg("Upload complete · indexing materials…");
+      setTransferDetail(null);
+      setProgress(0);
+      const es = new EventSource(`/api/uploads/jobs/${job}/stream`);
+      stream.current = es;
+      es.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        setProgress(Number(data.progress || 0));
+        setStatusMsg(data.message);
+        if (data.status === "queued" || data.status === "running") return;
+        es.close();
+        setIndexing(false);
+        setBusy(false);
+        onCompleted();
+        if (data.status === "completed") {
+          setCode("");
+          setTitle("");
+          if (data.result?.local_only) {
+            setStatusMsg(data.message + " Local extraction only. Configure a model in settings for AI placement and Typst transcription.");
           }
-        } catch {
-          // ignore
+        } else {
+          setProgress(0);
+          setStatusMsg(null);
+          setTransferDetail(null);
+          setError(data.error || "Could not finish indexing materials.");
         }
       };
       es.onerror = () => {
-        es.close();
-        setBusy(false);
+        setStatusMsg("Reconnecting to background job…");
       };
     } catch (err) {
+      setStatusMsg(null);
+      setTransferDetail(null);
       setError(err instanceof Error ? err.message : "Upload error");
       setBusy(false);
     }
   };
 
+  function dismiss() {
+    if (indexing) {
+      onClose();
+      return;
+    }
+    releaseFiles();
+    setProgress(0);
+    setTransferDetail(null);
+    setCode("");
+    setTitle("");
+    setError(null);
+    setStatusMsg(null);
+    onClose();
+  }
+
+  const complete = !busy && progress === 1 && !!statusMsg;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <Plus className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              {existingCourseId ? "Upload Course Materials" : "Add a Course (+)"}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3 text-xs">
-          {!existingCourseId && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Course Code</label>
-                <input
-                  required
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  placeholder="e.g., DD2424"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Course Name</label>
-                <input
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g., Deep Learning in Data Science"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-            </div>
-          )}
-
-          <div>
-            <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Upload .zip archive or .pdf, .mp4, .mp3, .docx, .pptx, .md files
+    <Dialog title={existingCourseId ? "Upload materials" : "Add a course"} busy={busy && !indexing} onClose={dismiss}>
+      <form onSubmit={handleSubmit} className="space-y-5 text-sm">
+        {!complete && !existingCourseId && (
+          <div className="grid gap-3">
+            <label className="field">Course code
+              <input required data-focus disabled={busy} value={code} onChange={e => setCode(e.target.value)} placeholder="e.g. DD2424" />
             </label>
-            <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center hover:border-blue-400 cursor-pointer dark:border-slate-700 dark:bg-slate-950/60 dark:hover:border-blue-500">
-              <FileArchive className="h-7 w-7 text-blue-600 dark:text-blue-400" />
-              <span className="font-medium text-slate-700 dark:text-slate-200">
-                {files.length > 0 ? `${files.length} file(s) selected` : "Click to select course archive or media files"}
-              </span>
-              <span className="text-[11px] text-slate-400">
-                Background worker unpacks ZIPs, extracts PDF TOCs, crops exercises, and transcribes lectures locally.
-              </span>
-              <input
-                type="file"
-                multiple
-                accept=".zip,.pdf,.mp4,.mp3,.wav,.m4a,.docx,.pptx,.md,.txt"
-                className="hidden"
-                onChange={(e) => setFiles(Array.from(e.target.files || []))}
-              />
+            <label className="field">Course name
+              <input required disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Deep Learning" />
             </label>
           </div>
+        )}
+        <fieldset hidden={complete} disabled={busy}>
+          <legend className="mb-2 font-medium">Study materials {!existingCourseId && <span className="text-[var(--muted)]">(optional)</span>}</legend>
+          <div className="grid grid-cols-2 gap-3"
+            onDragOver={e => e.preventDefault()}
+            onDrop={e => { e.preventDefault(); if (!busy) selectFiles(e.dataTransfer.files); }}>
+            {["Files or ZIP", "Entire folder"].map((label, index) => (
+              <label key={label} className="study-tag relative flex-col py-5 focus-within:ring-2">
+                {index ? <FolderOpen /> : <FileArchive />}
+                {label}
+                <input type="file" multiple aria-label={label}
+                  {...(index ? {webkitdirectory: ""} : {accept: ".zip,.pdf,.mp4,.mp3,.wav,.m4a,.docx,.pptx,.md,.txt"})}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  onChange={e => { selectFiles(e.target.files); e.target.value = ""; }} />
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 flex items-center gap-2 text-xs text-[var(--muted)]">
+            <p>{files.length ?
+              `${files[0].webkitRelativePath.split("/")[0] || files[0].name} · ${files.length} ${files.length === 1 ? "file" : "files"} · ${(totalBytes/1048576).toFixed(1)} MB`
+              : "Drop files here or choose PDFs, documents, archives, audio or video."}</p>
+            {!!files.length && <button className="icon-btn ml-auto shrink-0" type="button" aria-label="Clear files" onClick={releaseFiles}><X size={16}/></button>}
+          </div>
+        </fieldset>
 
           {statusMsg && (
             <div className="space-y-1.5 rounded-lg border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/40">
@@ -155,6 +208,7 @@ export function CourseUploadModal({ open, onClose, existingCourseId = null, onCo
                 </span>
                 <span className="font-mono">{Math.round(progress * 100)}%</span>
               </div>
+              {transferDetail && <p className="text-xs text-blue-800/75 dark:text-blue-200/75">{transferDetail}</p>}
               <div className="h-1.5 w-full rounded-full bg-blue-100 dark:bg-slate-800 overflow-hidden">
                 <div className="h-full bg-blue-600 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
               </div>
@@ -167,25 +221,19 @@ export function CourseUploadModal({ open, onClose, existingCourseId = null, onCo
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-200 px-3.5 py-2 font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={files.length === 0 || busy}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
-            >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-              Ingest Course
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <div className="flex flex-wrap justify-end gap-2">
+          {indexing || complete ? (
+            <button type="button" onClick={dismiss} className="btn primary">{indexing ? "Continue in background" : "Done"}</button>
+          ) : <>
+          <button type="button" disabled={busy} onClick={dismiss} className="btn">Cancel</button>
+          <button type="submit" className="btn primary"
+            disabled={busy || (existingCourseId ? !files.length : !code.trim() || !title.trim())}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : files.length ? <Upload size={16} /> : <Plus size={16}/>}
+            {existingCourseId ? "Upload materials" : files.length ? "Create and upload" : "Create course"}
+          </button>
+          </>}
+        </div>
+      </form>
+    </Dialog>
   );
 }

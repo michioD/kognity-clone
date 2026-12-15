@@ -2,11 +2,14 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, CheckCircle2, Loader2, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Pencil, Plus, Trash2, Ellipsis, Search, List, Grid2X2, CalendarDays, BookOpen, Clock3, Layers, LibraryBig } from "lucide-react";
 import { apiFetch, CourseSummary } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
 import { StrengthBar } from "@/components/StrengthBar";
 import { CourseUploadModal } from "@/components/CourseUploadModal";
+
+import { CourseArt, courseTitle, subject, studyTime } from "@/components/CourseArt";
+import { Dialog } from "@/components/Dialog";
 
 interface ContextMenuState {
   x: number;
@@ -27,6 +30,7 @@ export default function CourseDashboardPage() {
   const [renameCode, setRenameCode] = useState("");
   const [renameTitle, setRenameTitle] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<CourseSummary | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
   const loadDashboard = useCallback(async () => {
@@ -36,7 +40,7 @@ export default function CourseDashboardPage() {
       const courseList = await apiFetch<CourseSummary[]>(
         `/api/courses?simulate_days=${simulateDays}`
       );
-      setCourses(courseList);
+      setCourses(courseList || []);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load courses");
     } finally {
@@ -54,10 +58,7 @@ export default function CourseDashboardPage() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setContextMenu(null);
-        if (!actionBusy) {
-          setRenameTarget(null);
-          setDeleteTarget(null);
-        }
+
       }
     };
     window.addEventListener("click", closeMenu);
@@ -68,12 +69,12 @@ export default function CourseDashboardPage() {
       window.removeEventListener("scroll", closeMenu, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [actionBusy]);
+  }, []);
 
   const handleRowContextMenu = (e: React.MouseEvent, course: CourseSummary) => {
     e.preventDefault();
-    const maxX = typeof window !== "undefined" ? window.innerWidth - 170 : e.clientX;
-    const maxY = typeof window !== "undefined" ? window.innerHeight - 100 : e.clientY;
+    const maxX = typeof window !== "undefined" ? window.innerWidth - 172 : e.clientX;
+    const maxY = typeof window !== "undefined" ? window.innerHeight - 108 : e.clientY;
     setContextMenu({
       x: Math.max(8, Math.min(e.clientX, maxX)),
       y: Math.max(8, Math.min(e.clientY, maxY)),
@@ -97,7 +98,7 @@ export default function CourseDashboardPage() {
     e.preventDefault();
     if (!renameTarget || !renameTitle.trim()) return;
     setActionBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       const updated = await apiFetch<CourseSummary>(`/api/courses/${renameTarget.id}`, {
         method: "PATCH",
@@ -109,7 +110,7 @@ export default function CourseDashboardPage() {
       setCourses((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       setRenameTarget(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to rename course");
+      setActionError(err instanceof Error ? err.message : "Failed to rename course");
     } finally {
       setActionBusy(false);
     }
@@ -118,218 +119,162 @@ export default function CourseDashboardPage() {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     setActionBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       await apiFetch(`/api/courses/${deleteTarget.id}`, { method: "DELETE" });
       setCourses((prev) => prev.filter((c) => c.id !== deleteTarget.id));
       setDeleteTarget(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to delete course");
+      setActionError(err instanceof Error ? err.message : "Failed to delete course");
     } finally {
       setActionBusy(false);
     }
   };
 
+  const [query, setQuery] = useState("");
+  const [list, setList] = useState(false);
+  const [date, setDate] = useState<Date>();
+  useEffect(() => {
+    setList(localStorage.getItem("cognity-layout") === "list");
+    setDate(new Date());
+    const timer = setInterval(() => setDate(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const hour = date?.getHours() ?? 12;
+  const greeting = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+  const count = courses.reduce((sum,c) => sum + c.problem_count, 0);
+  const hours = courses.reduce((sum,c) => sum + c.hours_spent, 0);
+  const visible = courses.filter(c => (c.code + " " + c.title).toLowerCase().includes(query.trim().toLowerCase()));
+  const initialLoad = loading && !courses.length;
+  const closeDialog = () => {
+    setDeleteTarget(null);
+    setRenameTarget(null);
+    setActionError(null);
+  };
+
   return (
-    <div className="max-w-2xl mx-auto py-4 space-y-3">
-      {syncNotice && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          <span>{syncNotice}</span>
+    <>
+      <section className="welcome">
+        <p><CalendarDays size={16} />{date?.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
+        <h1>Good {greeting}<span>!</span></h1>
+        <div className="summary">
+          <span><BookOpen /> <b>{initialLoad ? "–" : courses.length}</b> {courses.length === 1 ? "course" : "courses"}</span>
+          <span><Layers /> <b>{initialLoad ? "–" : count}</b> {count === 1 ? "exercise" : "exercises"}</span>
+          <span><Clock3 /> <b>{initialLoad ? "–" : studyTime(hours)}</b> studied</span>
         </div>
-      )}
+      </section>
 
-      {simulateDays > 0 && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
-          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            Simulating +{simulateDays} day{simulateDays === 1 ? "" : "s"} of decay.
-          </span>
+      <div className="library-tools">
+        <h2 className="section-title">My courses</h2>
+        <label className="search-field">
+          <Search size={17} />
+          <input type="search" aria-label="Search courses" placeholder="Search courses" value={query} onChange={e => setQuery(e.target.value)} />
+        </label>
+        <div className="switcher" role="group" aria-label="Course layout">
+          {[Grid2X2, List].map((Icon, index) => {
+            const name = index ? "List view" : "Grid view";
+            return <button key={name} title={name} aria-label={name} aria-pressed={list === !!index}
+              onClick={() => {
+                setList(!!index);
+                localStorage.setItem("cognity-layout", index ? "list" : "grid");
+              }}><Icon size={17} /></button>;
+          })}
         </div>
-      )}
+        <button className="btn primary" onClick={() => setUploadModalOpen(true)}><Plus size={18} /> Add course</button>
+      </div>
 
-      {error && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>{error}</span>
+      {syncNotice && <p className="notice" role="status"><CheckCircle2 size={16} /> {syncNotice}</p>}
+      {simulateDays > 0 && <p className="notice"><Clock3 size={16} /> Simulating {simulateDays} extra {simulateDays === 1 ? "day" : "days"} of decay.</p>}
+      {error && <div className="notice error" role="alert">
+        <AlertCircle size={17} /> {error}
+        <button className="ml-auto font-semibold" onClick={loadDashboard}>Retry</button>
+      </div>}
+      {initialLoad ? (
+        <div className="course-grid" aria-label="Loading courses" role="status">
+          {[1,2,3].map(n => <div key={n} className="panel h-64 animate-pulse" />)}
         </div>
-      )}
-
-      {loading && courses.length === 0 ? (
-        <div className="space-y-3">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="h-14 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 animate-pulse"
-            />
+      ) : visible.length ? (
+        <div className={list ? "course-list" : "course-grid"}>
+          {visible.map(course => (
+            <article key={course.id} className="panel course-card" data-subject={subject(course)}
+              onContextMenu={e => handleRowContextMenu(e, course)}>
+              <CourseArt course={course} />
+              <div className="course-info">
+                <span className="code">{course.code}</span>
+                <h3><Link href={`/courses/${course.id}`}>{courseTitle(course)}</Link></h3>
+                <div className="metadata">
+                  <span><Layers />{course.problem_count} {course.problem_count === 1 ? "exercise" : "exercises"}</span>
+                  <span><Clock3 />{studyTime(course.hours_spent)} studied</span>
+                </div>
+              </div>
+              <StrengthBar masteryPct={course.mastery_pct} label="Mastery" />
+              <button className="icon-btn more" aria-label={`Manage ${course.code}`}
+                aria-expanded={contextMenu?.course.id === course.id}
+                onClick={event => {
+                  event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setContextMenu(contextMenu?.course.id === course.id ? null : {
+                    x: Math.max(8, rect.right - 164), y: Math.min(rect.bottom + 5, window.innerHeight - 108), course
+                  });
+                }}>
+                <Ellipsis size={21} />
+              </button>
+            </article>
           ))}
         </div>
-      ) : (
-        <div className="space-y-3">
-          {courses.map((course) => (
-            <Link
-              key={course.id}
-              href={`/courses/${course.id}`}
-              onContextMenu={(e) => handleRowContextMenu(e, course)}
-              title="Right-click to rename or delete"
-              className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-600 px-4 py-3.5 transition-colors"
-            >
-              <div className="flex-1 min-w-0">
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate block">
-                  {course.code} — {course.title}
-                </span>
-              </div>
-
-              <div className="w-44 sm:w-56 shrink-0">
-                <StrengthBar
-                  masteryPct={course.mastery_pct}
-                  label="Mastery"
-                  compact
-                />
-              </div>
-            </Link>
-          ))}
-
-          <button
-            type="button"
-            onClick={() => setUploadModalOpen(true)}
-            className="w-full rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-slate-500 dark:hover:border-slate-500 bg-slate-50/50 dark:bg-slate-900/40 px-4 py-3 flex items-center justify-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300 transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            Add a course (+)
-          </button>
+      ) : !error && (
+        <div className="panel empty">
+          {courses.length ? <>
+            <Search size={30}/><h3>No matching courses</h3>
+            <button className="btn" onClick={() => setQuery("")}>Clear search</button>
+          </> : <>
+            <LibraryBig size={34} /><h3>Build your course library</h3>
+            <p>Add your first course, then create topics or upload study materials.</p>
+            <button className="btn primary" onClick={() => setUploadModalOpen(true)}><Plus size={16} />Add your first course</button>
+          </>}
         </div>
       )}
 
-      {/* Right-Click Context Menu */}
       {contextMenu && (
-        <div
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-40 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 text-xs"
-        >
-          <button
-            type="button"
-            onClick={() => openRenameModal(contextMenu.course)}
-            className="w-full flex items-center gap-2 px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            Rename
-          </button>
-          <button
-            type="button"
-            onClick={() => openDeleteModal(contextMenu.course)}
-            className="w-full flex items-center gap-2 px-3 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Delete
+        <div style={{ left: contextMenu.x, top: contextMenu.y }} onClick={e => e.stopPropagation()}
+          className="popover fixed z-50 w-41" onBlur={e => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setContextMenu(null);
+          }}>
+          <button autoFocus onClick={() => openRenameModal(contextMenu.course)}><Pencil size={15} /> Rename</button>
+          <button onClick={() => openDeleteModal(contextMenu.course)} className="text-rose-600 dark:text-rose-400">
+            <Trash2 size={15} />Delete
           </button>
         </div>
       )}
 
-      {/* Rename Course Modal */}
       {renameTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
-          <form
-            onSubmit={handleRenameSubmit}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4"
-          >
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Rename Course
-            </h2>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Code
-                </label>
-                <input
-                  value={renameCode}
-                  onChange={(e) => setRenameCode(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 font-mono text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Course Name
-                </label>
-                <input
-                  required
-                  autoFocus
-                  value={renameTitle}
-                  onChange={(e) => setRenameTitle(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-
+        <Dialog title="Rename course" busy={actionBusy} onClose={closeDialog}>
+          <form onSubmit={handleRenameSubmit} className="space-y-4">
+            <label className="field">Course code<input value={renameCode} onChange={e => setRenameCode(e.target.value)} /></label>
+            <label className="field">Course name<input required data-focus value={renameTitle} onChange={e => setRenameTitle(e.target.value)} /></label>
+            {actionError && <p role="alert" className="notice error">{actionError}</p>}
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() => setRenameTarget(null)}
-                className="px-3 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={actionBusy || !renameTitle.trim()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900"
-              >
-                {actionBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Save
-              </button>
+              <button type="button" className="btn" disabled={actionBusy} onClick={closeDialog}>Cancel</button>
+              <button className="btn primary" disabled={actionBusy || !renameTitle.trim()}>Save changes</button>
             </div>
           </form>
-        </div>
+        </Dialog>
       )}
 
-      {/* Delete Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
-            <div className="space-y-1.5">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Delete course?
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Are you sure you want to delete{" "}
-                <strong className="text-slate-900 dark:text-slate-100">
-                  {deleteTarget.code} — {deleteTarget.title}
-                </strong>
-                ? This removes all its topics, problems, attempts, and ingested documents from the database.
-              </p>
-            </div>
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() => setDeleteTarget(null)}
-                className="px-3 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={handleConfirmDelete}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {actionBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Delete
-              </button>
-            </div>
+        <Dialog title="Delete course?" busy={actionBusy} onClose={closeDialog}>
+          <p>Deleting <strong>{deleteTarget.code} — {deleteTarget.title}</strong> will also remove its topics, exercises, attempts, and documents. This cannot be undone.</p>
+          {actionError && <p role="alert" className="notice error">{actionError}</p>}
+          <div className="mt-6 flex justify-end gap-2">
+            <button className="btn" data-focus disabled={actionBusy} onClick={closeDialog}>Cancel</button>
+            <button className="btn danger" disabled={actionBusy} onClick={handleConfirmDelete}>Delete course</button>
           </div>
-        </div>
+        </Dialog>
       )}
 
-      <CourseUploadModal
-        open={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        onCompleted={() => loadDashboard()}
-      />
-    </div>
+      <CourseUploadModal open={uploadModalOpen} onClose={() => setUploadModalOpen(false)}
+        onCompleted={() => { setQuery(""); loadDashboard(); }} />
+    </>
   );
 }

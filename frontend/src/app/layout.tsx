@@ -1,11 +1,18 @@
 import type { Metadata } from "next";
+import localFont from "next/font/local";
 import "./globals.css";
+
+const geist = localFont({
+  src: "../../node_modules/next/dist/next-devtools/server/font/geist-latin.woff2",
+  weight: "100 900",
+  display: "swap",
+});
 import { AppProvider } from "@/lib/AppContext";
 import { AppHeader } from "@/components/AppHeader";
 
 export const metadata: Metadata = {
-  title: "Cognity — Practice-Oriented AI STEM Learning Platform",
-  description: "Self-hosted Kognity-style STEM mastery platform with FSRS-6, isolated two-agent grading, local GLM-OCR, and deterministic drills.",
+  title: "Cognity — Study workspace",
+  description: "A quieter space to practice, build confidence, and keep learning.",
 };
 
 const THEME_INIT_SCRIPT = `
@@ -24,10 +31,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="min-h-screen bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <body className={geist.className}>
         <AppProvider>
+          <a className="skip" href="#content">Skip to content</a>
           <AppHeader />
-          <main className="mx-auto max-w-7xl px-4 py-8">{children}</main>
+          <main id="content" className="frame workspace">{children}</main>
         </AppProvider>
       </body>
     </html>

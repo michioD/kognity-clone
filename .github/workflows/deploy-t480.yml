@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy Docker Stack to T480
+    name: Deploy native services to T480
     runs-on: ubuntu-latest
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success') &&
@@ -69,7 +69,7 @@ jobs:
 
       - name: Rsync project to T480 (preserving .env and data/)
         run: |
-          rsync -avz --delete \
+          rsync -avz \
             --exclude '.git' \
             --exclude '.venv' \
             --exclude 'node_modules' \
@@ -80,24 +80,5 @@ jobs:
             --exclude '.pytest_cache' \
             ./ t480:~/homelab/kognity-clone/
 
-      - name: Rebuild containers & verify health
-        run: |
-          ssh t480 '
-            set -e
-            cd ~/homelab/kognity-clone
-            set -a
-            [ -f .env ] && . ./.env
-            set +a
-            mkdir -p data/uploads/crops data/uploads/submissions
-            docker compose up -d --build
-            for i in $(seq 1 20); do
-              if curl -fsS "http://127.0.0.1:${HOST_PORT:-8096}/api/health" >/dev/null 2>&1; then
-                echo "T480 deployment healthy on port ${HOST_PORT:-8096}!"
-                exit 0
-              fi
-              sleep 3
-            done
-            echo "Health check failed after 60s"
-            docker compose logs --tail 40
-            exit 1
-          '
+      - name: Build and restart native services
+        run: ssh t480 'cd ~/homelab/kognity-clone && bash scripts/deploy-native.sh'

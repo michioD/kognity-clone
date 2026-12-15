@@ -174,22 +174,24 @@ var PreinjectedCourses = []courseSpec{
 	},
 }
 
-func sha256File(path string) (string, int64, error) {
+func SHA256File(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer f.Close()
-	info, _ := f.Stat()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	n, err := io.Copy(h, f)
+	if err != nil {
 		return "", 0, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), info.Size(), nil
+	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
+var repeatedNewlines = regexp.MustCompile(`\n{3,}`)
+
 func chunkText(textContent string, maxChars int) []string {
-	clean := strings.TrimSpace(regexp.MustCompile(`\n{3,}`).ReplaceAllString(textContent, "\n\n"))
+	clean := strings.TrimSpace(repeatedNewlines.ReplaceAllString(textContent, "\n\n"))
 	if clean == "" {
 		return nil
 	}
@@ -345,6 +347,89 @@ type IndexDocResult struct {
 	PageCount    int
 }
 
+// Document separates CPU-bound extraction from the ordered SQLite writer.
+type Document struct {
+	Path, RelativePath, SHA256 string
+	Size                       int64
+	Pages                      []workers.PDFPageText
+	PageCount                  int
+	TOC                        []workers.TOCEntry
+}
+
+func (d *Document) Extract(pdf *workers.PDFHelper) {
+	d.Pages, d.PageCount, d.TOC = ExtractDocumentPages(pdf, d.Path)
+}
+
+// StoreDocument writes the document and its search index atomically. File reads,
+// Python calls and model requests must stay outside the single writer transaction.
+func StoreDocument(conn *sql.DB, courseID int, d Document) (IndexDocResult, error) {
+	tx, err := conn.Begin()
+	if err != nil {
+		return IndexDocResult{}, err
+	}
+	defer tx.Rollback()
+	var id int64
+	var previous string
+	err = tx.QueryRow("SELECT id,sha256 FROM course_documents WHERE course_id=? AND relative_path=?", courseID, d.RelativePath).Scan(&id, &previous)
+	if err == nil && previous == d.SHA256 {
+		return IndexDocResult{Status: "skipped", DocID: id}, nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return IndexDocResult{}, err
+	}
+	if d.TOC == nil {
+		d.TOC = []workers.TOCEntry{}
+	}
+	toc, _ := json.Marshal(d.TOC)
+	abs, absErr := filepath.Abs(d.Path)
+	if absErr != nil {
+		return IndexDocResult{}, absErr
+	}
+	status := "added"
+	if err == sql.ErrNoRows {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(d.Path)), ".")
+		res, e := tx.Exec(`INSERT INTO course_documents
+ (course_id,relative_path,abs_path,file_type,sha256,page_count,size_bytes,toc_json,ingested_at)
+ VALUES (?,?,?,?,?,?,?,?,?)`, courseID, d.RelativePath, abs, ext, d.SHA256, d.PageCount, d.Size, string(toc), db.UtcNowISO())
+		if e != nil {
+			return IndexDocResult{}, e
+		}
+		id, err = res.LastInsertId()
+	} else {
+		status = "updated"
+		_, err = tx.Exec("UPDATE course_documents SET sha256=?,abs_path=?,page_count=?,size_bytes=?,toc_json=?,ingested_at=? WHERE id=?", d.SHA256, abs, d.PageCount, d.Size, string(toc), db.UtcNowISO(), id)
+		if err == nil {
+			_, err = tx.Exec("DELETE FROM course_passages_fts WHERE doc_id=?", id)
+		}
+		if err == nil {
+			_, err = tx.Exec("DELETE FROM course_passages WHERE course_id=? AND doc_id=?", courseID, id)
+		}
+	}
+	if err != nil {
+		return IndexDocResult{}, err
+	}
+	if len(d.Pages) > 0 {
+		insert, e := tx.Prepare(`INSERT INTO course_passages (course_id,doc_id,source_file,page_number,chunk_index,content) VALUES (?,?,?,?,?,?)`)
+		if e != nil {
+			return IndexDocResult{}, e
+		}
+		defer insert.Close()
+		for _, page := range d.Pages {
+			for i, chunk := range chunkText(page.Text, 1200) {
+				if _, e = insert.Exec(courseID, id, d.RelativePath, page.Page, i, chunk); e != nil {
+					return IndexDocResult{}, e
+				}
+			}
+		}
+		_, err = tx.Exec(`INSERT INTO course_passages_fts (content,source_file,course_id,doc_id,page_number,start_sec,passage_id)
+ SELECT content,source_file,course_id,doc_id,page_number,start_sec,id FROM course_passages WHERE course_id=? AND doc_id=?`, courseID, id)
+		if err != nil {
+			return IndexDocResult{}, err
+		}
+	}
+	return IndexDocResult{Status: status, DocID: id, PageCount: d.PageCount}, tx.Commit()
+}
+
 func IndexDocumentIntoCourse(
 	conn *sql.DB,
 	cfg *config.Settings,
@@ -356,64 +441,22 @@ func IndexDocumentIntoCourse(
 	kcIDs []int,
 	autoCropPDFs bool,
 ) (IndexDocResult, error) {
-	fileHash, fileSize, err := sha256File(filePath)
+	fileHash, fileSize, err := SHA256File(filePath)
 	if err != nil {
 		return IndexDocResult{}, err
 	}
+	var id int64
+	if conn.QueryRow("SELECT id FROM course_documents WHERE course_id=? AND relative_path=? AND sha256=?", courseID, relPath, fileHash).Scan(&id) == nil {
+		return IndexDocResult{Status: "skipped", DocID: id}, nil
+	}
+	d := Document{Path: filePath, RelativePath: relPath, SHA256: fileHash, Size: fileSize}
+	d.Extract(pdfHelper)
+	result, err := StoreDocument(conn, courseID, d)
+	if err != nil || result.Status == "skipped" {
+		return result, err
+	}
+	docID := result.DocID
 	nowISO := db.UtcNowISO()
-
-	var existingID int64
-	var existingHash string
-	err = conn.QueryRow("SELECT id, sha256 FROM course_documents WHERE course_id = ? AND relative_path = ?", courseID, relPath).Scan(&existingID, &existingHash)
-	if err == nil && existingHash == fileHash {
-		return IndexDocResult{Status: "skipped", DocID: existingID}, nil
-	}
-
-	pages, pageCount, toc := ExtractDocumentPages(pdfHelper, filePath)
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filePath)), ".")
-	absPath, _ := filepath.Abs(filePath)
-	tocBytes, _ := json.Marshal(toc)
-	if toc == nil {
-		tocBytes = []byte("[]")
-	}
-
-	var docID int64
-	status := "added"
-	if err != nil {
-		res, ierr := conn.Exec(`
-			INSERT INTO course_documents (course_id, relative_path, abs_path, file_type, sha256, page_count, size_bytes, toc_json, ingested_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, courseID, relPath, absPath, ext, fileHash, pageCount, fileSize, string(tocBytes), nowISO)
-		if ierr != nil {
-			return IndexDocResult{}, ierr
-		}
-		docID, _ = res.LastInsertId()
-	} else {
-		docID = existingID
-		status = "updated"
-		_, _ = conn.Exec(`
-			UPDATE course_documents SET sha256=?, abs_path=?, page_count=?, size_bytes=?, toc_json=?, ingested_at=? WHERE id=?
-		`, fileHash, absPath, pageCount, fileSize, string(tocBytes), nowISO, docID)
-		_, _ = conn.Exec("DELETE FROM course_passages_fts WHERE doc_id = ?", docID)
-		_, _ = conn.Exec("DELETE FROM course_passages WHERE doc_id = ?", docID)
-	}
-
-	for _, pg := range pages {
-		for idx, ch := range chunkText(pg.Text, 1200) {
-			pRes, perr := conn.Exec(`
-				INSERT INTO course_passages (course_id, doc_id, source_file, page_number, chunk_index, content)
-				VALUES (?, ?, ?, ?, ?, ?)
-			`, courseID, docID, relPath, pg.Page, idx, ch)
-			if perr == nil {
-				pid, _ := pRes.LastInsertId()
-				_, _ = conn.Exec(`
-					INSERT INTO course_passages_fts (content, source_file, course_id, doc_id, page_number, start_sec, passage_id)
-					VALUES (?, ?, ?, ?, ?, NULL, ?)
-				`, ch, relPath, courseID, docID, pg.Page, pid)
-			}
-		}
-	}
-
 	cropsCreated := 0
 	if autoCropPDFs && isExercisePDF(relPath) {
 		crops := pdfHelper.CropExercisesAuto(filePath, courseSlug, relPath, cfg.ResolvedCropsDir(), 15)
@@ -459,21 +502,17 @@ func IndexDocumentIntoCourse(
 		}
 	}
 
-	return IndexDocResult{
-		Status:       status,
-		DocID:        docID,
-		CropsCreated: cropsCreated,
-		PageCount:    pageCount,
-	}, nil
+	result.CropsCreated = cropsCreated
+	return result, nil
 }
 
 func attachDefaultReadings(conn *sql.DB, courseID int) {
 	type docRow struct {
-		id         int
-		relPath    string
-		fileType   string
-		pageCount  int
-		tocJSON    string
+		id        int
+		relPath   string
+		fileType  string
+		pageCount int
+		tocJSON   string
 	}
 	var docs []docRow
 	rows, err := conn.Query("SELECT id, relative_path, file_type, page_count, toc_json FROM course_documents WHERE course_id = ?", courseID)

@@ -2,18 +2,20 @@ package ingestion
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"kognity-backend/internal/config"
 	"kognity-backend/internal/coursesync"
 	"kognity-backend/internal/db"
+	"kognity-backend/internal/llm"
 	"kognity-backend/internal/mastery"
 	"kognity-backend/internal/workers"
 )
@@ -51,161 +53,268 @@ func updateJob(conn *sql.DB, jobID, status string, progress float64, message str
 	`, status, progress, message, resJSON, errMsg, db.UtcNowISO(), jobID)
 }
 
-func RunCourseUploadJob(
-	conn *sql.DB,
-	cfg *config.Settings,
-	pdfHelper *workers.PDFHelper,
-	jobID string,
-	courseID int,
-	courseSlug string,
-	uploadedFiles []string,
-) {
-	updateJob(conn, jobID, "running", 0.1, "Preparing uploaded files...", nil, nil)
+type UploadFile struct {
+	Path, SHA256 string
+	Size         int64
+}
 
-	var subID, topicID int64
-	var subIDs []int
-	var topicPtr *int64
-	if err := conn.QueryRow("SELECT id, topic_id FROM subtopics WHERE course_id = ? ORDER BY id ASC LIMIT 1", courseID).Scan(&subID, &topicID); err == nil {
-		subIDs = []int{int(subID)}
-		topicPtr = &topicID
+type folderJob struct {
+	conn                            *sql.DB
+	cfg                             *config.Settings
+	router                          llm.Generator
+	pdf                             *workers.PDFHelper
+	course, topic                   int
+	slug, id                        string
+	local                           bool
+	docs, media, exercises, skipped int
+	lastUpdate                      time.Time
+}
+
+// Report at most ten intermediate states a second, even for thousands of tiny files.
+func (j *folderJob) progress(fraction float64, message string) {
+	if time.Since(j.lastUpdate) < 100*time.Millisecond {
+		return
 	}
+	j.lastUpdate = time.Now()
+	updateJob(j.conn, j.id, "running", fraction, message, nil, nil)
+}
 
-	var kcIDs []int
-	if rows, err := conn.Query("SELECT id FROM knowledge_components WHERE course_id = ? ORDER BY id ASC", courseID); err == nil {
-		for rows.Next() {
-			var kid int
-			if rows.Scan(&kid) == nil {
-				kcIDs = append(kcIDs, kid)
-			}
-		}
-		_ = rows.Close()
+func RunCourseUploadJob(conn *sql.DB, cfg *config.Settings, pdfHelper *workers.PDFHelper, jobID string, courseID int, courseSlug string, targetTopicID int, files []UploadFile, router llm.Generator) {
+	settings := router.GetRuntimeSettings(conn)
+	j := folderJob{conn: conn, cfg: cfg, pdf: pdfHelper, router: router, course: courseID, topic: targetTopicID, slug: courseSlug, id: jobID, local: settings.GeminiAPIKey == "" && settings.OpenAICompatBaseURL == ""}
+	j.progress(.01, "Preparing materials…")
+	if err := j.index(files); err != nil {
+		msg := err.Error()
+		updateJob(conn, jobID, "failed", 1, "Indexing failed", nil, &msg)
+		return
 	}
+	if j.docs+j.media+j.exercises > 0 {
+		_ = mastery.RecomputeCourseRollups(conn, courseID, 0)
+	}
+	msg := fmt.Sprintf("Indexed %d document(s), %d media file(s), %d new exercises.", j.docs, j.media, j.exercises)
+	if j.skipped > 0 {
+		msg += fmt.Sprintf(" %d unchanged.", j.skipped)
+	}
+	updateJob(conn, jobID, "completed", 1, msg, map[string]any{"local_only": j.local, "course_id": courseID, "added_docs": j.docs, "media_indexed": j.media, "crops_created": j.exercises, "unchanged": j.skipped}, nil)
+}
 
-	uploadRoot := filepath.Join(cfg.ResolvedMediaDir(), courseSlug)
-	_ = os.MkdirAll(uploadRoot, 0o755)
+type prepared struct {
+	coursesync.Document
+	id    int64
+	scan  bool
+	crops []workers.ExtractedCrop
+	err   error
+}
 
-	var expanded []string
-	for _, f := range uploadedFiles {
-		if strings.EqualFold(filepath.Ext(f), ".zip") {
-			updateJob(conn, jobID, "running", 0.2, "Extracting "+filepath.Base(f)+"...", nil, nil)
-			stem := strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
-			extFiles, err := workers.ExtractZipSafe(f, filepath.Join(uploadRoot, stem))
+// Bound the number of Python interpreters across simultaneous folder imports.
+var slots = make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
+
+func (j *folderJob) index(files []UploadFile) error {
+	root := filepath.Join(j.cfg.ResolvedMediaDir(), j.slug)
+	var docs []prepared
+	for _, f := range files {
+		if strings.EqualFold(filepath.Ext(f.Path), ".zip") {
+			j.progress(.03, "Extracting "+filepath.Base(f.Path))
+			paths, err := workers.ExtractZipSafe(f.Path, strings.TrimSuffix(f.Path, filepath.Ext(f.Path)))
 			if err != nil {
-				msg := err.Error()
-				updateJob(conn, jobID, "failed", 1.0, "ZIP extraction failed", nil, &msg)
-				return
+				return err
 			}
-			expanded = append(expanded, extFiles...)
+			for _, path := range paths {
+				docs = append(docs, prepared{Document: coursesync.Document{Path: path}})
+			}
 		} else {
-			expanded = append(expanded, f)
+			docs = append(docs, prepared{Document: coursesync.Document{Path: f.Path, SHA256: f.SHA256, Size: f.Size}})
 		}
 	}
-
-	total := len(expanded)
-	if total < 1 {
-		total = 1
+	// Resolve archive collisions before any worker uses a cached file hash.
+	last := map[string]int{}
+	for i, d := range docs {
+		last[d.Path] = i
 	}
-	addedDocs, cropsCreated, mediaIndexed := 0, 0, 0
-
-	for idx, fp := range expanded {
-		ext := strings.ToLower(filepath.Ext(fp))
-		pct := 0.25 + 0.65*(float64(idx)/float64(total))
-		relPath := filepath.Base(fp)
-		if rel, err := filepath.Rel(uploadRoot, fp); err == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
+	queue := docs[:0]
+	for i, d := range docs {
+		ext := strings.ToLower(filepath.Ext(d.Path))
+		if last[d.Path] != i || (!coursesync.SupportedExtensions[ext] && !MediaExtensions[ext]) {
+			continue
 		}
-
-		if coursesync.SupportedExtensions[ext] {
-			updateJob(conn, jobID, "running", pct, "Indexing "+filepath.Base(fp)+"...", nil, nil)
-			res, err := coursesync.IndexDocumentIntoCourse(conn, cfg, pdfHelper, courseID, courseSlug, fp, relPath, subIDs, topicPtr, kcIDs, true)
-			if err == nil {
-				if res.Status == "added" || res.Status == "updated" {
-					addedDocs++
-				}
-				cropsCreated += res.CropsCreated
+		rel, err := filepath.Rel(root, d.Path)
+		if err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("invalid document path")
+		}
+		d.RelativePath = filepath.ToSlash(rel)
+		queue = append(queue, d)
+	}
+	if len(queue) == 0 {
+		return fmt.Errorf("no supported course materials found")
+	}
+	// Reserve one slot, then take any spare slots without waiting on other jobs.
+	slots <- struct{}{}
+	helpers := []*workers.PDFHelper{j.pdf.Session()}
+reserve:
+	for len(helpers) < len(queue) {
+		select {
+		case slots <- struct{}{}:
+			helpers = append(helpers, j.pdf.Session())
+		default:
+			break reserve
+		}
+	}
+	defer func() {
+		for _, h := range helpers {
+			h.Close()
+			<-slots
+		}
+	}()
+	// Only one window of pages/crops is resident at a time. SQLite writes and
+	// placement remain in input order, including for equal filenames in different folders.
+	for start := 0; start < len(queue); start += len(helpers) {
+		window := queue[start:min(len(queue), start+len(helpers))]
+		j.progress(.05+.94*float64(start)/float64(len(queue)), fmt.Sprintf("Indexing %d of %d · %s", start+1, len(queue), filepath.Base(window[0].Path)))
+		var wg sync.WaitGroup
+		for i := range window {
+			wg.Go(func() { window[i].err = j.prepare(&window[i], helpers[i]) })
+		}
+		wg.Wait()
+		for i := range window {
+			d := &window[i]
+			if d.err != nil {
+				return d.err
 			}
-		} else if MediaExtensions[ext] {
-			updateJob(conn, jobID, "running", pct, "Transcribing media "+filepath.Base(fp)+"...", nil, nil)
-			segs := pdfHelper.TranscribeMedia(fp)
-			rawBytes, _ := os.ReadFile(fp)
-			sum := sha256.Sum256(rawBytes)
-			fileHash := hex.EncodeToString(sum[:])
-			st, _ := os.Stat(fp)
-			var sizeBytes int64
-			if st != nil {
-				sizeBytes = st.Size()
+			if err := j.commit(d, helpers[0]); err != nil {
+				return fmt.Errorf("%s: %w", d.RelativePath, err)
 			}
-			absPath, _ := filepath.Abs(fp)
-			nowISO := db.UtcNowISO()
+			d.Pages = nil
+			d.crops = nil
+		}
+	}
+	return nil
+}
 
-			var tocEntries []map[string]any
-			for i, s := range segs {
-				if i >= 20 {
-					break
-				}
-				t := s.Text
-				if len(t) > 45 {
-					t = t[:45]
-				}
-				tocEntries = append(tocEntries, map[string]any{"title": t, "start_sec": s.Start, "end_sec": s.End})
-			}
-			tocBytes, _ := json.Marshal(tocEntries)
+func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
+	if d.SHA256 == "" {
+		var err error
+		d.SHA256, d.Size, err = coursesync.SHA256File(d.Path)
+		if err != nil {
+			return err
+		}
+	}
+	err := j.conn.QueryRow("SELECT id FROM course_documents WHERE course_id=? AND relative_path=? AND sha256=?", j.course, d.RelativePath, d.SHA256).Scan(&d.id)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	ext := strings.ToLower(filepath.Ext(d.Path))
+	if MediaExtensions[ext] {
+		return nil
+	}
+	if d.id == 0 {
+		d.Extract(pdf)
+	}
+	if j.local {
+		if j.topic == 0 || ext != ".pdf" {
+			return nil
+		}
+		var done int
+		if j.conn.QueryRow("SELECT 1 FROM bank_scans WHERE course_id=? AND hash IN (?,?)", j.course, d.SHA256, localScanKey(j.topic, d.SHA256)).Scan(&done) == nil {
+			return nil
+		}
+		// A changed file at the same path must not reuse stale screenshots.
+		d.crops, err = pdf.ExtractCrops(d.Path, j.slug, d.RelativePath+":"+d.SHA256, j.cfg.ResolvedCropsDir(), 1000)
+		if err != nil {
+			return err
+		}
+	}
+	d.scan = true
+	return nil
+}
 
-			resD, err := conn.Exec(`
+func (j *folderJob) commit(d *prepared, pdf *workers.PDFHelper) error {
+	if d.id != 0 {
+		j.skipped++
+	} else if MediaExtensions[strings.ToLower(filepath.Ext(d.Path))] {
+		if err := j.indexMedia(d); err != nil {
+			return err
+		}
+		j.media++
+		return nil
+	} else {
+		res, err := coursesync.StoreDocument(j.conn, j.course, d.Document)
+		if err != nil {
+			return err
+		}
+		d.id = res.DocID
+		j.docs++
+	}
+	if !d.scan {
+		return nil
+	}
+	n, err := scanBank(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, j.local, d.crops)
+	j.exercises += n
+	return err
+}
+
+func (j *folderJob) indexMedia(d *prepared) error {
+	conn, courseID, fp, relPath := j.conn, j.course, d.Path, d.RelativePath
+	ext := strings.ToLower(filepath.Ext(fp))
+	segs := j.pdf.TranscribeMedia(fp)
+	fileHash, sizeBytes := d.SHA256, d.Size
+	absPath, _ := filepath.Abs(fp)
+	nowISO := db.UtcNowISO()
+
+	var tocEntries []map[string]any
+	for i, s := range segs {
+		if i >= 20 {
+			break
+		}
+		t := s.Text
+		if len(t) > 45 {
+			t = t[:45]
+		}
+		tocEntries = append(tocEntries, map[string]any{"title": t, "start_sec": s.Start, "end_sec": s.End})
+	}
+	tocBytes, _ := json.Marshal(tocEntries)
+
+	resD, err := conn.Exec(`
 				INSERT OR REPLACE INTO course_documents (
 					course_id, relative_path, abs_path, file_type, sha256, page_count, size_bytes, toc_json, ingested_at
 				) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
 			`, courseID, relPath, absPath, strings.TrimPrefix(ext, "."), fileHash, sizeBytes, string(tocBytes), nowISO)
-			if err == nil {
-				docID, _ := resD.LastInsertId()
-				for sIdx, seg := range segs {
-					pRes, perr := conn.Exec(`
+	if err == nil {
+		docID, _ := resD.LastInsertId()
+		for sIdx, seg := range segs {
+			pRes, perr := conn.Exec(`
 						INSERT INTO course_passages (course_id, doc_id, source_file, page_number, start_sec, end_sec, chunk_index, content)
 						VALUES (?, ?, ?, 1, ?, ?, ?, ?)
 					`, courseID, docID, relPath, seg.Start, seg.End, sIdx, seg.Text)
-					if perr == nil {
-						pid, _ := pRes.LastInsertId()
-						_, _ = conn.Exec(`
+			if perr == nil {
+				pid, _ := pRes.LastInsertId()
+				_, _ = conn.Exec(`
 							INSERT INTO course_passages_fts (content, source_file, course_id, doc_id, page_number, start_sec, passage_id)
 							VALUES (?, ?, ?, ?, 1, ?, ?)
 						`, seg.Text, relPath, courseID, docID, seg.Start, pid)
-					}
+			}
+		}
+		endSec := 60.0
+		if len(segs) > 0 {
+			endSec = segs[0].End
+		}
+		stem := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
+		pRows, _ := conn.Query("SELECT id FROM problems WHERE course_id = ? LIMIT 10", courseID)
+		if pRows != nil {
+			var pids []int
+			for pRows.Next() {
+				var pid int
+				if pRows.Scan(&pid) == nil {
+					pids = append(pids, pid)
 				}
-				endSec := 60.0
-				if len(segs) > 0 {
-					endSec = segs[0].End
-				}
-				stem := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
-				pRows, _ := conn.Query("SELECT id FROM problems WHERE course_id = ? LIMIT 10", courseID)
-				if pRows != nil {
-					var pids []int
-					for pRows.Next() {
-						var pid int
-						if pRows.Scan(&pid) == nil {
-							pids = append(pids, pid)
-						}
-					}
-					_ = pRows.Close()
-					for _, pid := range pids {
-						_, _ = conn.Exec(`
+			}
+			_ = pRows.Close()
+			for _, pid := range pids {
+				_, _ = conn.Exec(`
 							INSERT INTO problem_readings (problem_id, doc_id, label, reading_type, start_sec, end_sec)
 							VALUES (?, ?, ?, 'media', ?, ?)
 						`, pid, docID, stem+" @ 0:00", 0.0, endSec)
-					}
-				}
-				mediaIndexed++
 			}
 		}
 	}
-
-	_ = mastery.RecomputeCourseRollups(conn, courseID, 0.0)
-	updateJob(
-		conn,
-		jobID,
-		"completed",
-		1.0,
-		fmt.Sprintf("Indexed %d document(s), %d media file(s), %d PDF exercise crops.", addedDocs, mediaIndexed, cropsCreated),
-		map[string]any{"course_id": courseID, "added_docs": addedDocs, "media_indexed": mediaIndexed, "crops_created": cropsCreated},
-		nil,
-	)
+	return err
 }

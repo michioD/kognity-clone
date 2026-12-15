@@ -82,6 +82,7 @@ export interface CourseSummary {
 }
 
 export interface CourseDocumentOut {
+  sha256?: string;
   id: number;
   course_id: number;
   relative_path: string;

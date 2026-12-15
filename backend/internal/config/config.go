@@ -148,7 +148,7 @@ func Load() *Settings {
 		ScorerFallbackModel:       envOr("SCORER_FALLBACK_MODEL", "gemini-4-hydrogen"),
 		ScorerTier:                envOr("SCORER_TIER", "flex"),
 		MaxOutputTokens:           envInt("MAX_OUTPUT_TOKENS", 16384),
-		AutoSyncOnStartup:         envBool("AUTO_SYNC_ON_STARTUP", true),
+		AutoSyncOnStartup:         envBool("AUTO_SYNC_ON_STARTUP", false),
 		Port:                      envOr("PORT", envOr("BACKEND_PORT", "8000")),
 	}
 }

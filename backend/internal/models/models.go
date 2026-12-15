@@ -124,6 +124,7 @@ type CourseSummary struct {
 }
 
 type CourseDocumentOut struct {
+	SHA256       string           `json:"sha256"`
 	ID           int              `json:"id"`
 	CourseID     int              `json:"course_id"`
 	RelativePath string           `json:"relative_path"`

@@ -43,12 +43,9 @@ if [ ! -x ".venv/bin/python" ] && command -v python3 >/dev/null 2>&1; then
   fi
 fi
 
-# 3. Build Go backend binary & run idempotent course_sync
+# 3. Build Go backend binary
 echo "Building Go backend..."
 go build -o "$ROOT_DIR/backend/cognity-server" ./cmd/server
-
-echo "Running idempotent course_sync..."
-COURSE_DIR="$COURSE_DIR" "$ROOT_DIR/backend/cognity-server" --sync-only
 
 # 4. Prepare frontend dependencies
 cd "$ROOT_DIR/frontend"

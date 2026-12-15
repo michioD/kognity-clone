@@ -22,6 +22,7 @@ type Server struct {
 	Router    llm.Generator
 	Mux       *http.ServeMux
 
+	imports     sync.Map // Course IDs being indexed
 	ocrMu       sync.Mutex
 	ocrInFlight map[int]bool
 }
@@ -159,6 +160,19 @@ func (s *Server) registerRoutes() {
 	s.Mux.HandleFunc("PATCH /api/courses/{course_id_or_slug}", s.handleUpdateCourse)
 	s.Mux.HandleFunc("DELETE /api/courses/{course_id_or_slug}", s.handleDeleteCourse)
 
+	s.Mux.HandleFunc("POST /api/courses/{course_id_or_slug}/topics", s.handleCreateTopic)
+	s.Mux.HandleFunc("POST /api/topics/{topic_id}/subtopics", s.handleCreateSubtopic)
+
+	s.Mux.HandleFunc("GET /api/subtopics/{subtopic_id}/daily", s.handleDailyProgress)
+
+	s.Mux.HandleFunc("GET /api/problems/{problem_id}/typst", s.handleProblemTypst)
+	s.Mux.HandleFunc("PUT /api/problems/{problem_id}/typst", s.handleProblemTypst)
+	s.Mux.HandleFunc("GET /api/subtopics/{subtopic_id}/reference", s.handleReferenceTypst)
+	s.Mux.HandleFunc("PUT /api/subtopics/{subtopic_id}/reference", s.handleReferenceTypst)
+	s.Mux.HandleFunc("POST /api/typst/render", s.handleRenderTypst)
+
+	s.Mux.HandleFunc("GET /api/courses/{course}/review", s.review)
+	s.Mux.HandleFunc("POST /api/courses/{course}/review/{id}", s.review)
 	// Problems
 	s.Mux.HandleFunc("GET /api/problems/{problem_id}", s.handleGetProblem)
 	s.Mux.HandleFunc("POST /api/problems/{problem_id}/prefetch", s.handlePrefetchProblem)
@@ -192,6 +206,9 @@ func (s *Server) registerRoutes() {
 
 	// Uploads & Jobs
 	s.Mux.HandleFunc("POST /api/uploads/course", s.handleUploadCourse)
+	s.Mux.HandleFunc("POST /api/uploads/course/init", s.handleInitChunkedUpload)
+	s.Mux.HandleFunc("POST /api/uploads/course/chunk", s.handleChunkedUploadPart)
+	s.Mux.HandleFunc("POST /api/uploads/course/complete", s.handleCompleteChunkedUpload)
 	s.Mux.HandleFunc("GET /api/uploads/jobs/{job_id}", s.handleGetJobStatus)
 	s.Mux.HandleFunc("GET /api/uploads/jobs/{job_id}/stream", s.handleStreamJobProgress)
 

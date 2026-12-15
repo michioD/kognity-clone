@@ -147,6 +147,21 @@ CREATE TABLE IF NOT EXISTS problems (
     UNIQUE(course_id, source_hash)
 );
 
+CREATE TABLE IF NOT EXISTS bank_scans (
+ course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE,
+ hash TEXT NOT NULL, PRIMARY KEY(course_id,hash)
+);
+CREATE TABLE IF NOT EXISTS bank_review (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ course_id INTEGER REFERENCES courses(id) ON DELETE CASCADE,
+ doc_id INTEGER REFERENCES course_documents(id) ON DELETE CASCADE,
+ hash TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(course_id,hash)
+);
+CREATE TABLE IF NOT EXISTS problem_typst (
+    problem_id INTEGER PRIMARY KEY REFERENCES problems(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS problem_kcs (
     problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
     kc_id INTEGER NOT NULL REFERENCES knowledge_components(id) ON DELETE CASCADE,

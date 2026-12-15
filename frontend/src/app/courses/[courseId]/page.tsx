@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   AlertCircle,
-  ArrowLeft,
+  ArrowLeft, ArrowRight, ChevronRight, Layers, Clock3,
   BookOpen,
   CheckCircle2,
   Cpu,
@@ -20,15 +20,19 @@ import {
 import { apiFetch, CourseAccordionDetail, SubtopicSummary } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
 import { StrengthBar } from "@/components/StrengthBar";
-import { TopicAccordion } from "@/components/TopicAccordion";
+import { CourseArt, courseTitle, studyTime, subject } from "@/components/CourseArt";
+import { TopicAccordion, nextExercise } from "@/components/TopicAccordion";
 import { PdfSnipper } from "@/components/PdfSnipper";
 import { CourseUploadModal } from "@/components/CourseUploadModal";
+
+type Review = {id:number; question:{Title:string; Text:string; Tier:string; Existing:number; Parent:number; NewTopic:string; NewSubtopic:string; BeforeTopic:number; BeforeSubtopic:number; Crop:string}};
 
 export default function CourseAccordionPage() {
   const params = useParams<{ courseId: string }>();
   const courseId = Number(params.courseId);
   const { simulateDays, syncVersion, refreshUsage } = useAppContext();
 
+  const [reviews,setReviews] = useState<Review[]>([]);
   const [course, setCourse] = useState<CourseAccordionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +44,7 @@ export default function CourseAccordionPage() {
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadTopicId, setUploadTopicId] = useState<number | null>(null);
   const [showNotation, setShowNotation] = useState(false);
 
   // Manual intake form state
@@ -59,7 +64,10 @@ export default function CourseAccordionPage() {
       const data = await apiFetch<CourseAccordionDetail>(
         `/api/courses/${courseId}?simulate_days=${simulateDays}`
       );
-      setCourse(data);
+      setCourse({ ...data, topics: (data.topics || []).map(topic => ({
+        ...topic, subtopics: (topic.subtopics || []).map(sub => ({ ...sub, problems: sub.problems || [] }))
+      })) });
+      setReviews(await apiFetch<Review[]>(`/api/courses/${courseId}/review`) || []);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load course");
     } finally {
@@ -232,128 +240,62 @@ export default function CourseAccordionPage() {
     );
   }
 
+  const exercises = allSubtopics.flatMap(sub => sub.problems);
+  const next = nextExercise(exercises);
+  const started = exercises.some(p => p.conquered || p.active_seconds || p.failed_attempts_current);
+  const upload = (topic: number | null) => { setUploadTopicId(topic); setUploadOpen(true); };
+
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      <Link
-        href="/"
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
-      >
-        <ArrowLeft className="w-3.5 h-3.5" />
-        Courses
-      </Link>
-
-      {/* Clean Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-mono font-semibold shrink-0">
-            {course.code}
-          </span>
-          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
-            {course.title}
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-4 shrink-0">
-          <div className="w-44 sm:w-52">
-            <StrengthBar masteryPct={course.mastery_pct} label="Course mastery" compact />
+    <div className="mx-auto max-w-[980px] space-y-6">
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <Link href="/">Courses</Link><ChevronRight size={15}/><span>{course.code}</span>
+      </nav>
+      <section data-subject={subject(course)} className="panel course-banner">
+        <CourseArt course={course} />
+        <div className="min-w-0 flex-1">
+          <span className="code">{course.code}</span>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">{courseTitle(course)}</h1>
+          <div className="metadata">
+            <span><Layers />{course.problem_count} {course.problem_count === 1 ? "exercise" : "exercises"}</span>
+            <span><Clock3 />{studyTime(course.hours_spent)} studied</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowTools((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors ${
-              showTools
-                ? "border-slate-400 bg-slate-100 text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
-                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-            }`}
-          >
-            <Wrench className="w-3.5 h-3.5" />
-            Tools
-          </button>
+          <div className="mt-5 max-w-sm"><StrengthBar masteryPct={course.mastery_pct} label="Course mastery" /></div>
         </div>
+      </section>
+      <div className="flex flex-wrap gap-2.5">
+        {next && <Link className="btn primary" href={`/courses/${course.id}/problems/${next.id}`}>
+          {started ? "Continue practice" : "Start practice"} <ArrowRight size={17}/>
+        </Link>}
+        <button className={next ? "btn" : "btn primary"} onClick={() => upload(null)}><Upload size={16}/> Upload materials</button>
+        <button className="btn sm:ml-auto" aria-expanded={showTools} onClick={() => setShowTools(!showTools)}>
+          <Wrench size={16}/> Course tools
+        </button>
       </div>
 
       {/* Collapsible Secondary Tools Panel (closed by default) */}
       {showTools && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleCalibrateBatch}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900"
-          >
-            {busyAction === "calibrate" ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            Calibrate Bank (Flex/Batch)
+        <div className="panel flex flex-wrap gap-2 p-4">
+          <button className="btn" onClick={handleCalibrateBatch} disabled={!!busyAction}>
+            {busyAction === "calibrate" ? <Loader2 className="animate-spin" size={16}/> : <Sparkles size={16}/>}
+            Calibrate difficulty
           </button>
-
-          <button
-            type="button"
-            onClick={handleConvertOcr}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-          >
-            {busyAction === "ocr" ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Cpu className="w-3.5 h-3.5" />
-            )}
-            Convert OCR ($0)
+          <button className="btn" onClick={handleConvertOcr} disabled={!!busyAction}>
+            {busyAction === "ocr" ? <Loader2 className="animate-spin" size={16}/> : <Cpu size={16}/>}
+            Convert with OCR
           </button>
-
-          <button
-            type="button"
-            onClick={handleGenerateDrills}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-          >
-            {busyAction === "drills" ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Zap className="w-3.5 h-3.5" />
-            )}
-            +3 Drills ($0)
+          <button className="btn" onClick={handleGenerateDrills} disabled={!!busyAction}>
+            {busyAction === "drills" ? <Loader2 className="animate-spin" size={16}/> : <Zap size={16}/>}
+            Generate 3 drills
           </button>
-
-          <button
-            type="button"
-            onClick={() => setUploadOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Upload Materials
+          <button className="btn" aria-expanded={showManualForm} onClick={() => setShowManualForm(!showManualForm)}>
+            <PlusCircle size={16}/> Paste exercise
           </button>
-
-          <button
-            type="button"
-            onClick={() => setShowManualForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <PlusCircle className="w-3.5 h-3.5" />
-            Paste Textbook Exercise
+          <button className="btn" aria-expanded={showSnipper} onClick={() => setShowSnipper(!showSnipper)}>
+            <Scissors size={16}/> PDF snipper ({pdfDocs.length})
           </button>
-
-          <button
-            type="button"
-            onClick={() => setShowSnipper((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Scissors className="w-3.5 h-3.5" />
-            PDF Snipper ({pdfDocs.length})
-          </button>
-
-          {course.notation_sheet && (
-            <button
-              type="button"
-              onClick={() => setShowNotation((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              Notation Sheet
-            </button>
-          )}
+          {course.notation_sheet && <button className="btn" aria-expanded={showNotation} onClick={() => setShowNotation(!showNotation)}>
+            <BookOpen size={16}/> Notation sheet
+          </button>}
         </div>
       )}
 
@@ -371,7 +313,7 @@ export default function CourseAccordionPage() {
         </div>
       )}
 
-      {showNotation && course.notation_sheet && (
+      {showTools && showNotation && course.notation_sheet && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-4">
           <pre className="text-xs font-mono whitespace-pre-wrap text-slate-700 dark:text-slate-300">
             {course.notation_sheet}
@@ -380,14 +322,14 @@ export default function CourseAccordionPage() {
       )}
 
       {/* Manual Textbook Exercise Intake */}
-      {showManualForm && (
+      {showTools && showManualForm && (
         <form
           onSubmit={handleManualSubmit}
-          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+          className="panel p-5 space-y-4"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Paste Textbook Exercise
+              Paste exercise
             </h2>
             <button
               type="button"
@@ -524,12 +466,12 @@ export default function CourseAccordionPage() {
         </form>
       )}
 
-      {/* PDF Drag-to-Crop Snipper */}
-      {showSnipper && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+      {/* PDF snipper */}
+      {showTools && showSnipper && (
+        <div className="panel p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              PDF Drag-to-Crop Snipper
+              PDF snipper
             </h2>
             {pdfDocs.length > 0 && (
               <select
@@ -560,13 +502,39 @@ export default function CourseAccordionPage() {
         </div>
       )}
 
-      {/* Main Collapsible Topic -> Subtopic -> Problem Accordion */}
-      <TopicAccordion courseId={course.id} topics={course.topics} />
+      {reviews.slice(0,1).map(({id,question:q})=>{
+        const topic = (n:number) => course.topics.find(t=>t.id===n)?.title;
+        const sub = (n:number) => allSubtopics.find(t=>t.id===n)?.title;
+        const before = q.NewTopic ? topic(q.BeforeTopic) : sub(q.BeforeSubtopic);
+        const choose = async (choice:string) => {
+          setBusyAction("review");
+          try {
+            await apiFetch(`/api/courses/${course.id}/review/${id}?choice=${choice}`, {method:"POST"});
+            await loadCourse();
+          } catch(e){setError(e instanceof Error ? e.message : "Could not place exercise");}
+          finally {setBusyAction(null);}
+        };
+        return <section key={id} className="study-card p-5 space-y-3 text-sm">
+          <p className="text-xs font-semibold">Place exercises · {reviews.length} pending</p>
+          <h2>{q.Title} · {q.Tier}</h2>
+          {q.Crop ? <img className="max-h-52 bg-white" src={`/api/uploads/${q.Crop}`} alt={q.Title}/> : <p>{q.Text}</p>}
+          <div className="flex flex-wrap gap-2">
+            {sub(q.Existing) && <button className="study-tag p-3" disabled={!!busyAction} onClick={()=>choose("existing")}>Use {sub(q.Existing)}</button>}
+            <button className="study-tag p-3" disabled={!!busyAction} onClick={()=>choose("new")}>
+              Create {q.NewTopic || topic(q.Parent)} / {q.NewSubtopic} · {before ? `before ${before}` : "at the end"}
+            </button>
+          </div>
+        </section>;
+      })}
+
+      <TopicAccordion courseId={course.id} topics={course.topics} onRefresh={loadCourse} onUpload={upload} />
 
       <CourseUploadModal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         existingCourseId={course.id}
+        documents={course.documents}
+        topicId={uploadTopicId}
         onCompleted={() => loadCourse()}
       />
     </div>

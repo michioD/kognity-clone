@@ -7,7 +7,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Camera,
+  Camera, BookOpen, Grid2X2, List, Target, Type,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -24,13 +24,13 @@ import {
   ProblemListItem,
 } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
+import { TypstSheet } from "@/components/TypstSheet";
 import { MathRenderer } from "@/components/MathRenderer";
 import { ReadingSidebar } from "@/components/ReadingSidebar";
 import { HintStepper } from "@/components/HintStepper";
 import { StuckEasyDrawer } from "@/components/StuckEasyDrawer";
 import { DiagramUploader } from "@/components/DiagramUploader";
 import { PipelineStatus } from "@/components/PipelineStatus";
-import { StrengthBar } from "@/components/StrengthBar";
 
 function formatMmSs(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
@@ -67,10 +67,14 @@ export default function PracticeArenaPage() {
 
   const [problem, setProblem] = useState<ProblemDetailOut | null>(null);
   const [subtopicProblems, setSubtopicProblems] = useState<ProblemListItem[]>([]);
+  const [dailySolved, setDailySolved] = useState<number[]>([]);
+  const [masteryMode, setMasteryMode] = useState(false);
   const [attempts, setAttempts] = useState<AttemptOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [expanded, setExpanded] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(false);
   const [inputMode, setInputMode] = useState<"text" | "photo">("text");
   const [answerText, setAnswerText] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -106,9 +110,16 @@ export default function PracticeArenaPage() {
         ),
       ]);
       setProblem(prob);
-      setAttempts(hist);
+      setAttempts(hist || []);
       setActiveSeconds(prob.active_seconds || 0);
       setSubtopicProblems(prob.subtopic_problems || []);
+      if (prob.subtopic_id) {
+        const start = new Date(); start.setHours(0, 0, 0, 0);
+        const end = new Date(start); end.setDate(end.getDate() + 1);
+        const daily = await apiFetch<{ solved_problem_ids: number[] }>(`/api/subtopics/${prob.subtopic_id}/daily?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}`);
+        setDailySolved(daily.solved_problem_ids);
+        setMasteryMode(sessionStorage.getItem("mastery-"+prob.subtopic_id)===start.toISOString());
+      } else setDailySolved([]);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load problem");
     } finally {
@@ -235,33 +246,27 @@ export default function PracticeArenaPage() {
     return [];
   }, [selectedKcFilter, latestAttempt]);
 
-  const { subtopicMasteryPct, subtopicSolvedCount } = useMemo(() => {
-    if (!subtopicProblems.length) return { subtopicMasteryPct: 0, subtopicSolvedCount: 0 };
-    let totalW = 0;
-    let weightedSum = 0;
-    let solved = 0;
-    let anyEasy = false;
-    let anyMed = false;
-    let anyHard = false;
-    for (const p of subtopicProblems) {
-      const w = p.difficulty_tier === "hard" ? 4 : p.difficulty_tier === "medium" ? 2 : 1;
-      totalW += w;
-      weightedSum += w * (p.live_mastery || 0);
-      if (p.conquered) {
-        solved += 1;
-        if (p.difficulty_tier === "hard") anyHard = true;
-        else if (p.difficulty_tier === "medium") anyMed = true;
-        else anyEasy = true;
-      }
-    }
-    const rawPct = totalW > 0 ? (weightedSum / totalW) * 100 : 0;
-    const cap = anyHard ? 100 : anyMed ? 75 : anyEasy ? 40 : 100;
-    return {
-      subtopicMasteryPct: Math.min(cap, rawPct),
-      subtopicSolvedCount: solved,
-    };
-  }, [subtopicProblems]);
-
+  const dailyGoal = Math.min(10, subtopicProblems.length);
+  const dailyComplete = dailyGoal > 0 && dailySolved.length >= dailyGoal;
+  const masteryGoal = Math.min(25, subtopicProblems.length);
+  const dailyPct = dailyGoal ? Math.min(100, dailySolved.length / dailyGoal * 100) : 0;
+  const masteryPct = masteryGoal > dailyGoal ? Math.min(100, Math.max(0, (dailySolved.length - dailyGoal) / (masteryGoal - dailyGoal) * 100)) : 0;
+  // Keep today's completed exercises visible while prioritizing reviews and mistakes.
+  const ranked = [...subtopicProblems].sort((a,b) => {
+    const priority = (p:ProblemListItem) => dailySolved.includes(p.id) ? 0
+      : p.due_for_variant_reset || (p.failed_attempts_current && !p.conquered) ? 1
+      : p.conquered ? 3 : 2;
+    return priority(a)-priority(b) || a.id-b.id;
+  });
+  const dailySet = ranked.slice(0,10);
+  if (!dailySet.some(p => p.id===problemId)) {
+    const current = ranked.find(p=>p.id===problemId);
+    if (current) dailySet.push(current);
+  }
+  const shownProblems = (dailyComplete && masteryMode ? [...subtopicProblems] : dailySet).sort((a,b)=>a.id-b.id);
+  const currentIndex = shownProblems.findIndex(p=>p.id===problemId);
+  const previous = shownProblems[currentIndex-1]?.id;
+  const next = shownProblems[currentIndex+1]?.id;
   const handleSubmitText = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!problem || !answerText.trim()) return;
@@ -303,6 +308,7 @@ export default function PracticeArenaPage() {
         { method: "POST" }
       );
       setProblem(updated);
+      setSubtopicProblems(updated.subtopic_problems || []);
       setAnswerText("");
       setRevealedSolution(null);
       await refreshUsage();
@@ -346,225 +352,120 @@ export default function PracticeArenaPage() {
       : null);
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* LEFT SIDEBAR: Back to course + Subtopic title + Numbered problem list */}
-      <aside className="lg:col-span-3 lg:sticky lg:top-16 space-y-3">
-        <Link
-          href={`/courses/${courseId}`}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-600 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back to {problem.course_code}
-        </Link>
+    <div className="space-y-5">
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <Link href="/" className="max-sm:hidden">Courses</Link>
+        <ChevronRight className="max-sm:hidden" size={15}/>
+        <Link href={`/courses/${courseId}`}>{problem.course_code}</Link>
+        <ChevronRight size={15}/>
+        <span>{problem.subtopic_title || problem.topic_title || "Practice"}</span>
+      </nav>
 
+      <div className="practice">
         {subtopicProblems.length > 0 && (
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-              <span>Subtopic progress</span>
-              <span className="font-mono">
-                {subtopicSolvedCount}/{subtopicProblems.length}
+          <aside className="panel practice-set">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 font-semibold"><Target size={19} className="text-[var(--accent)]"/> Daily practice</h2>
+              <span className="text-xs font-medium text-[var(--muted)]">{Math.min(dailySolved.length,dailyGoal)} / {dailyGoal} today</span>
+            </div>
+            <div className="relative my-4 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden" role="progressbar" aria-label="Daily practice" aria-valuenow={Math.round(dailyPct)} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full bg-emerald-500" style={{width: `${dailyPct}%`}} />
+              {dailyComplete && masteryMode && <div className="absolute inset-y-0 left-0 gold-fill" style={{width: `${masteryPct}%`}} />}
+            </div>
+            {dailyComplete && masteryGoal > dailyGoal && <button type="button" className="mb-3 text-xs text-amber-700 dark:text-amber-300 font-semibold" onClick={() => {
+              const day = new Date(); day.setHours(0,0,0,0);
+              sessionStorage.setItem("mastery-"+problem.subtopic_id, masteryMode ? "" : day.toISOString());
+              setMasteryMode(!masteryMode);
+            }}>{masteryMode ? `Mastery ${Math.round(masteryPct)}% · ${masteryPct===100?"Diminishing returns · ":""}Show daily set` : "✦ Go for mastery"}</button>}
+            <div className={expanded ? "exercise-list" : "exercise-grid"}>
+              {shownProblems.map((p, idx) => {
+                const done = dailySolved.includes(p.id);
+                const label = `${idx + 1}. ${p.title} · ${capitalizeTier(p.difficulty_tier)} · ${p.estimated_minutes} min${done ? " · Solved today" : p.due_for_variant_reset ? " · Due for review" : ""}`;
+                return (
+                  <Link key={p.id} href={`/courses/${courseId}/problems/${p.id}`}
+                    title={label} aria-label={label} aria-current={p.id === problem.id ? "step" : undefined}
+                    className={done ? "done" : ""}>
+                    {idx + 1}
+                    {expanded && <span className="min-w-0 flex-1 text-left">
+                      <span className="block truncate">{p.title}</span>
+                      <span className={tierTextColor(p.difficulty_tier)}>{capitalizeTier(p.difficulty_tier)} · {p.estimated_minutes} min</span>
+                    </span>}
+                    {done ? <CheckCircle2 size={15}/> : p.due_for_variant_reset && <RefreshCw size={13}/>}
+                  </Link>
+                );
+              })}
+            </div>
+            <button type="button" className="text-action mt-4" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+              {expanded ? <Grid2X2 size={15}/> : <List size={16}/>}{expanded ? "Show numbers" : "Show exercise titles"}
+            </button>
+          </aside>
+        )}
+
+        <div className="practice-main space-y-4">
+          <section className="panel statement">
+            <div className="flex flex-wrap items-center gap-3">
+              {currentIndex >= 0 && <span className="font-semibold text-sm text-[var(--accent)]">Exercise {currentIndex+1} of {shownProblems.length}</span>}
+              <span className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${tierBadgeStyle(problem.difficulty_tier)}`}>
+                {capitalizeTier(problem.difficulty_tier)} · ~{problem.estimated_minutes} min
+              </span>
+              <span className="ml-auto flex items-center gap-1.5 text-sm text-[var(--muted)] tabular-nums" title="Study timer pauses when you leave the tab or after two minutes of inactivity">
+                {isPaused ? <Pause size={15}/> : <Clock size={15}/>}{formatMmSs(activeSeconds)}
               </span>
             </div>
-            <StrengthBar masteryPct={subtopicMasteryPct} compact />
-          </div>
-        )}
-
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2.5">
-          <div className="px-1.5 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100 border-b border-slate-100 dark:border-slate-800">
-            {problem.subtopic_title || "Problems"}
-          </div>
-
-          <div className="space-y-1">
-            {subtopicProblems.map((p, idx) => {
-              const isCurrent = p.id === problem.id;
-              return (
-                <Link
-                  key={p.id}
-                  href={`/courses/${courseId}/problems/${p.id}`}
-                  className={`flex items-start justify-between gap-2 rounded-md px-2.5 py-2 text-xs transition-colors ${
-                    isCurrent
-                      ? "bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold border border-slate-300 dark:border-slate-600"
-                      : "text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60 border border-transparent"
-                  }`}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="truncate">
-                      {idx + 1}. {p.title}
-                    </div>
-                    <div className={`font-mono text-[10px] ${tierTextColor(p.difficulty_tier)}`}>
-                      {capitalizeTier(p.difficulty_tier)} · ~{p.estimated_minutes}m
-                    </div>
-                  </div>
-                  <div className="shrink-0 pt-0.5">
-                    {p.conquered && (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                    )}
-                    {!p.conquered && p.status_label === "Due for Variant Reset" && (
-                      <RefreshCw className="h-3.5 w-3.5 text-amber-500" />
-                    )}
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      </aside>
-
-      {/* CENTER COLUMN: Problem, Answer Composer, Hint Gate, Prev/Next */}
-      <div className="lg:col-span-6 space-y-4">
-        {/* Compact Status Row */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span
-            className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${tierBadgeStyle(
-              problem.difficulty_tier
-            )}`}
-            title="Conceptual complexity tier decoupled from clock time"
-          >
-            {capitalizeTier(problem.difficulty_tier)} · ~{problem.estimated_minutes}m
-          </span>
-
-          <div className="flex items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-mono border ${
-                isPaused
-                  ? "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                  : "bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-              }`}
-              title="Active study stopwatch (auto-pauses on tab blur or 2m idle)"
-            >
-              {isPaused ? <Pause className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
-              {formatMmSs(activeSeconds)}
-            </span>
-
-            <button
-              type="button"
-              onClick={handleNewVariant}
-              disabled={variantBusy}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
-            >
-              {variantBusy ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3 h-3" />
-              )}
-              new try?
-            </button>
-          </div>
-        </div>
-
-        {/* Conditional Setup-Only Review Banner */}
-        {problem.review_mode === "setup_only" && (
-          <div className="px-3.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
-            <strong>Setup-Only Review:</strong> Submit the problem formulation / first-step equations to restore retention.
-          </div>
-        )}
-
-        {/* Problem Statement Card */}
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-          <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            {problem.title}
-          </h1>
-
-          {problem.ocr_status === "pending" && (
-            <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Transcribing image with local OCR...</span>
+            <h1 className="mt-4 mb-3 text-[23px] font-semibold tracking-tight">{problem.title}</h1>
+            {problem.review_mode === "setup_only" && <p className="notice">For this review, submit only the setup or first equations.</p>}
+            {problem.ocr_status === "pending" && <p className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin"/>Transcribing exercise…</p>}
+            {problem.active_variant_index ? <MathRenderer content={problem.problem_markdown}/> :
+              <TypstSheet key={problem.id} original={problem.crop_image_url} endpoint={`/api/problems/${problem.id}/typst`} label="exercise Typst"
+                onEmpty={<MathRenderer content={problem.problem_markdown} />} />}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-4">
+              {problem.subtopic_id && <button type="button" className="text-action" aria-expanded={referenceOpen} onClick={() => setReferenceOpen(!referenceOpen)}>
+                <BookOpen size={16}/> Reference sheet <ChevronDown size={14} className={referenceOpen ? "rotate-180" : ""}/>
+              </button>}
+              <button type="button" className="text-action ml-auto" onClick={handleNewVariant} disabled={variantBusy || submitting}>
+                {variantBusy ? <Loader2 className="animate-spin" size={15}/> : <RefreshCw size={15}/>} New variant
+              </button>
             </div>
-          )}
+            {problem.subtopic_id && referenceOpen && <div className="mt-4">
+              <TypstSheet endpoint={`/api/subtopics/${problem.subtopic_id}/reference`} label="reference sheet" />
+            </div>}
+          </section>
 
-          <div className="text-sm text-slate-800 dark:text-slate-200">
-            <MathRenderer content={problem.problem_markdown} />
-          </div>
-
-          {problem.crop_image_url &&
-            !problem.problem_markdown.includes(problem.crop_image_url) && (
-              <div>
-                <img
-                  src={problem.crop_image_url}
-                  alt={problem.title}
-                  className="max-h-96 rounded border border-slate-200 dark:border-slate-700 bg-white"
-                />
+          <section className="panel answer space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-lg tracking-tight">Your answer</h2>
+              <div className="switcher" role="group" aria-label="Answer format">
+                <button aria-pressed={inputMode === "text"} onClick={() => setInputMode("text")}><Type size={15}/> Text</button>
+                <button aria-pressed={inputMode === "photo"} onClick={() => { setInputMode("photo"); triggerPrefetch(); }}><Camera size={16}/> Photo</button>
               </div>
-            )}
-        </div>
-
-        {/* Answer Composer */}
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-          {inputMode === "text" ? (
-            <form onSubmit={handleSubmitText} className="space-y-3">
-              <textarea
-                rows={4}
-                value={answerText}
-                onChange={(e) => {
-                  setAnswerText(e.target.value);
-                  if (e.target.value.length >= 3) triggerPrefetch();
-                }}
-                placeholder={
-                  problem.has_deterministic_grader
-                    ? "Your answer (number, hex/bitstring, or expression)..."
-                    : "Write your answer or derivation (supports $...$ LaTeX)..."
-                }
-                className="w-full px-3 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:ring-1 focus:ring-slate-400"
-              />
-
-              {answerText.includes("$") && (
-                <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-2.5 text-sm">
-                  <MathRenderer content={answerText} />
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputMode("photo");
-                    triggerPrefetch();
+            </div>
+            <form hidden={inputMode !== "text"} onSubmit={handleSubmitText} className="space-y-3">
+              <label className="field">
+                <textarea aria-label="Your answer" rows={4} value={answerText}
+                  onChange={event => {
+                    setAnswerText(event.target.value);
+                    if (event.target.value.length >= 3) triggerPrefetch();
                   }}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  Upload handwritten photo
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={submitting || !answerText.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors"
-                >
-                  {submitting ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  Submit
+                  placeholder={problem.has_deterministic_grader ? "Enter a number, bit string, or expression…" : "Write your answer and show your steps…"}
+                />
+              </label>
+              {answerText.includes("$") && <div className="rounded-lg bg-[var(--subtle)] p-3"><MathRenderer content={answerText} /></div>}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--muted)]">Use $…$ for LaTeX</span>
+                <button type="submit" className="btn primary" disabled={submitting || variantBusy || !answerText.trim()}>
+                  {submitting ? <Loader2 className="animate-spin" size={16}/> : <Send size={16}/>}
+                  {submitting ? "Checking…" : "Submit answer"}
                 </button>
               </div>
             </form>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setInputMode("text")}
-                  className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                >
-                  Switch to text input
-                </button>
-              </div>
-              <DiagramUploader
-                problemId={problem.id}
-                activeSeconds={activeSeconds}
-                onGraded={handlePhotoGraded}
-                onStageChange={(st) =>
-                  setRunningStage(st === "idle" ? "idle" : st)
-                }
-              />
+            <div hidden={inputMode !== "photo"}>
+              <DiagramUploader key={problem.active_variant_index} problemId={problem.id} activeSeconds={activeSeconds}
+                onGraded={handlePhotoGraded} onStageChange={setRunningStage} />
             </div>
-          )}
-        </div>
+          </section>
 
         {error && (
-          <div className="flex items-center gap-2 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+          <div role="alert" className="notice error">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -573,7 +474,7 @@ export default function PracticeArenaPage() {
         {/* Latest Grading Feedback */}
         {latestAttempt && (
           <div
-            className={`rounded-lg border p-4 space-y-2 ${
+            role="status" className={`rounded-2xl border p-5 space-y-2 ${
               latestAttempt.is_correct
                 ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/25"
                 : "border-rose-200 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-950/25"
@@ -619,10 +520,7 @@ export default function PracticeArenaPage() {
           hintTiersUnlocked={problem.hint_tiers_unlocked}
           revealedSteps={problem.revealed_steps || []}
           onUpdated={loadProblem}
-          onSolutionRevealed={(sol) => {
-            setRevealedSolution(sol);
-            loadProblem();
-          }}
+          onSolutionRevealed={setRevealedSolution}
         />
 
         {/* Full Reference Solution (when conquered or revealed) */}
@@ -660,7 +558,7 @@ export default function PracticeArenaPage() {
           <button
             type="button"
             onClick={() => setShowPipeline((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
+            className="text-action"
           >
             {showPipeline ? (
               <ChevronDown className="w-3 h-3" />
@@ -681,48 +579,18 @@ export default function PracticeArenaPage() {
           )}
         </div>
 
-        {/* Bottom Previous / Next Problem Navigation */}
-        <div className="flex items-center justify-between pt-2">
-          {problem.prev_problem_id ? (
-            <Link
-              href={`/courses/${courseId}/problems/${problem.prev_problem_id}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Previous problem
-            </Link>
-          ) : (
-            <span />
-          )}
-
-          {problem.next_problem_id ? (
-            <Link
-              href={`/courses/${courseId}/problems/${problem.next_problem_id}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90"
-            >
-              Next problem
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          ) : (
-            <Link
-              href={`/courses/${courseId}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
-            >
-              Back to Course
-            </Link>
-          )}
+          <nav aria-label="Practice navigation" className="flex items-center justify-between gap-2">
+            {previous ? (
+              <Link href={`/courses/${courseId}/problems/${previous}`} className="btn"><ArrowLeft size={16}/> Previous</Link>
+            ) : <span/>}
+            {next ? (
+              <Link href={`/courses/${courseId}/problems/${next}`} className="btn primary">Next exercise <ArrowRight size={16}/></Link>
+            ) : <Link href={`/courses/${courseId}`} className="btn">Back to course</Link>}
+          </nav>
         </div>
-      </div>
 
-      {/* RIGHT SIDEBAR: Key Words & Assigned Reading */}
-      <div className="lg:col-span-3 lg:sticky lg:top-16">
-        <ReadingSidebar
-          keyWords={problem.key_words}
-          assignedReadings={problem.assigned_readings}
-          onFilterKc={(slug) =>
-            setSelectedKcFilter((prev) => (prev === slug ? null : slug))
-          }
-        />
+        <ReadingSidebar keyWords={problem.key_words || []} assignedReadings={problem.assigned_readings || []}
+          selected={selectedKcFilter} onFilterKc={slug => setSelectedKcFilter(prev => prev === slug ? null : slug)} />
       </div>
     </div>
   );

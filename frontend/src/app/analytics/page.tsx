@@ -1,391 +1,202 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { BarChart3, CheckCircle2, Coins, FileCode2, Save, Settings2, Zap } from "lucide-react";
+import { Suspense, useState, useEffect, type FormEvent } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { BarChart3, CheckCircle2, Coins, FileCode2, Save, Settings2, Zap, Plus, Activity } from "lucide-react";
 import { apiFetch, ModelSettingsOut, SkillOut } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
 
+const tabs = [
+  { href: "/analytics", name: "Usage", icon: BarChart3, key: "usage" },
+  { href: "/analytics?tab=settings", name: "Model settings", icon: Settings2, key: "settings" },
+  { href: "/analytics?tab=skills", name: "Skills", icon: FileCode2, key: "skills" },
+];
+
+const thinking = ["low", "medium", "high"];
+type Field = [keyof ModelSettingsOut, string, string[]?];
+const modelFields: Field[] = [
+  ["ocr_model", "OCR model"],
+  ["ollama_base_url", "Ollama base URL"],
+  ["solution_model", "Solution model"],
+  ["solution_thinking_level", "Solution thinking level", thinking],
+  ["socratic_hint_model", "Hint model"],
+  ["socratic_hint_thinking_level", "Hint thinking level", thinking],
+  ["transcriber_model", "Handwriting transcription"],
+  ["grader_standard_model", "Standard grader"],
+  ["grader_hard_model", "Hard exercise grader"],
+  ["scorer_model", "Scoring model"],
+  ["scorer_fallback_model", "Fallback scoring model"],
+  ["scorer_tier", "Scoring tier", ["flex", "batch", "standard"]],
+];
+
 export default function SpendAnalyticsPage() {
+  return <Suspense fallback={<p>Loading analytics…</p>}><Analytics /></Suspense>;
+}
+
+function Analytics() {
+  const params = useSearchParams();
+  const tab = tabs.find(item => item.key === params.get("tab"))?.key || "usage";
   const { usage, refreshUsage } = useAppContext();
   const [cfg, setCfg] = useState<ModelSettingsOut | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-
-  const [skills, setSkills] = useState<SkillOut[]>([]);
-  const [selectedSkill, setSelectedSkill] = useState<SkillOut | null>(null);
-  const [skillContent, setSkillContent] = useState("");
-  const [newSkillName, setNewSkillName] = useState("");
+  const [saved, setSaved] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [skills, setSkills] = useState<SkillOut[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const [content, setContent] = useState("");
+  const [newName, setNewName] = useState("");
 
   useEffect(() => {
-    refreshUsage();
-    apiFetch<ModelSettingsOut>("/api/usage/settings").then(setCfg);
-    apiFetch<SkillOut[]>("/api/skills").then((list) => {
-      setSkills(list);
-      if (list.length > 0) {
-        setSelectedSkill(list[0]);
-        setSkillContent(list[0].content);
+    let live = true;
+    setError("");
+    setSaved("");
+    async function load() {
+      if (tab === "usage") await refreshUsage();
+      if (tab === "settings" && !cfg) {
+        const data = await apiFetch<ModelSettingsOut>("/api/usage/settings");
+        if (live) setCfg(data);
       }
-    });
-  }, [refreshUsage]);
-
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!cfg) return;
-    setSavedMsg(null);
-    const payload: Record<string, unknown> = {
-      ocr_provider: cfg.ocr_provider,
-      ollama_base_url: cfg.ollama_base_url,
-      ocr_model: cfg.ocr_model,
-      openai_compat_base_url: cfg.openai_compat_base_url,
-      solution_model: cfg.solution_model,
-      solution_thinking_level: cfg.solution_thinking_level,
-      escalate_on_sympy_fail: cfg.escalate_on_sympy_fail,
-      socratic_hint_model: cfg.socratic_hint_model,
-      socratic_hint_thinking_level: cfg.socratic_hint_thinking_level,
-      grader_standard_model: cfg.grader_standard_model,
-      grader_hard_model: cfg.grader_hard_model,
-      transcriber_model: cfg.transcriber_model,
-      scorer_model: cfg.scorer_model,
-      scorer_fallback_model: cfg.scorer_fallback_model,
-      scorer_tier: cfg.scorer_tier,
-      max_output_tokens: cfg.max_output_tokens,
-    };
-    if (apiKeyInput.trim()) {
-      payload.gemini_api_key = apiKeyInput.trim();
+      if (tab === "skills" && !skills) {
+        const list = await apiFetch<SkillOut[]>("/api/skills");
+        if (!live) return;
+        setSkills(list || []);
+        setSelected(list?.[0]?.filename || "");
+        setContent(list?.[0]?.content || "");
+      }
     }
-    const updated = await apiFetch<ModelSettingsOut>("/api/usage/settings", {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    });
-    setCfg(updated);
-    setApiKeyInput("");
-    setSavedMsg("Model router & endpoint settings saved.");
-  };
+    load().catch(e => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [tab, refreshUsage]);
 
-  const handleSaveSkill = async () => {
-    if (!selectedSkill) return;
-    const updated = await apiFetch<SkillOut>(`/api/skills/${selectedSkill.filename}`, {
-      method: "PUT",
-      body: JSON.stringify({ content: skillContent }),
-    });
-    setSkills((prev) => prev.map((s) => (s.filename === updated.filename ? updated : s)));
-    setSelectedSkill(updated);
-    setSavedMsg(`Saved skills/${updated.filename}`);
-  };
+  async function save(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setSaved("");
+    setError("");
+    try { await action(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Could not save changes."); }
+    finally { setBusy(false); }
+  }
 
-  const handleCreateCustomSkill = async () => {
-    if (!newSkillName.trim()) return;
-    const fname = newSkillName.trim().endsWith(".md") ? newSkillName.trim() : `${newSkillName.trim()}.md`;
-    const created = await apiFetch<SkillOut>(`/api/skills/${fname}`, {
-      method: "PUT",
-      body: JSON.stringify({ content: `# ${newSkillName.trim()}\n\nCustom instructions...\n` }),
+  function saveSettings(event: FormEvent) {
+    event.preventDefault();
+    if (!cfg) return;
+    const { gemini_api_key_set, course_dir, ...settings } = cfg;
+    save(async () => {
+      const updated = await apiFetch<ModelSettingsOut>("/api/usage/settings", {
+        method: "PUT", body: JSON.stringify({ ...settings, gemini_api_key: apiKeyInput.trim() || undefined }),
+      });
+      setCfg(updated);
+      setApiKeyInput("");
+      setSaved("Model settings saved.");
     });
-    setSkills((prev) => [...prev.filter((s) => s.filename !== created.filename), created]);
-    setSelectedSkill(created);
-    setSkillContent(created.content);
-    setNewSkillName("");
-  };
+  }
+
+  function saveSkill(create: boolean) {
+    const name = newName.trim().replace(/\.md$/, "");
+    const filename = create ? name + ".md" : selected;
+    save(async () => {
+      if (create && (!name || skills?.some(skill => skill.filename === filename))) {
+        throw new Error("Choose a new skill name.");
+      }
+      const updated = await apiFetch<SkillOut>("/api/skills/" + encodeURIComponent(filename), {
+        method: "PUT", body: JSON.stringify({ content: create ? "# " + name + "\n\nCustom instructions...\n" : content }),
+      });
+      setSkills(prev => create ? [...(prev || []), updated] : (prev || []).map(s => s.filename === filename ? updated : s));
+      setSelected(updated.filename);
+      setContent(updated.content);
+      if (create) setNewName("");
+      setSaved("Saved " + updated.filename);
+    });
+  }
+
+  const metrics = [
+    { icon: Coins, label: "API spend", value: "$" + usage?.total_cost_usd.toFixed(5), note: (usage?.total_calls || 0).toLocaleString() + " calls" },
+    { icon: Zap, label: "Cache hit rate", value: Math.round((usage?.cache_hit_rate || 0) * 100) + "%", note: (usage?.total_cached_input_tokens || 0).toLocaleString() + " cached tokens" },
+    { icon: BarChart3, label: "Estimated savings", value: "$" + usage?.estimated_savings_usd.toFixed(5), note: "Caching and batch discounts" },
+    { icon: Activity, label: "Output tokens", value: ((usage?.total_output_tokens || 0) + (usage?.total_thinking_tokens || 0)).toLocaleString(), note: "Includes thinking tokens" },
+  ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">Spend Analytics, Model Router &amp; SKILL.md</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Live token telemetry from <code>api_usage_ledger</code>, implicit prefix cache-hit rate, and runtime model slot overrides.
-          </p>
-        </div>
-      </div>
-
-      {savedMsg && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-          <CheckCircle2 className="h-4 w-4" /> {savedMsg}
-        </div>
-      )}
-
-      {/* Telemetry KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <Coins className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" /> Total API Spend
-          </div>
-          <div className="mt-1 font-mono text-2xl font-extrabold text-slate-900 dark:text-slate-100">
-            ${(usage?.total_cost_usd || 0).toFixed(5)}
-          </div>
-          <div className="text-[11px] text-slate-400 dark:text-slate-500">{usage?.total_calls || 0} logged calls</div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <Zap className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Implicit Cache Hit Rate
-          </div>
-          <div className="mt-1 font-mono text-2xl font-extrabold text-emerald-700 dark:text-emerald-400">
-            {Math.round((usage?.cache_hit_rate || 0) * 100)}%
-          </div>
-          <div className="text-[11px] text-slate-400 dark:text-slate-500">
-            {(usage?.total_cached_input_tokens || 0).toLocaleString()} cached tokens
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <BarChart3 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" /> Estimated Savings
-          </div>
-          <div className="mt-1 font-mono text-2xl font-extrabold text-blue-700 dark:text-blue-400">
-            ${(usage?.estimated_savings_usd || 0).toFixed(5)}
-          </div>
-          <div className="text-[11px] text-slate-400 dark:text-slate-500">95% cache + 50% flex/batch</div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">Thinking + Output Tokens</div>
-          <div className="mt-1 font-mono text-2xl font-extrabold text-slate-900 dark:text-slate-100">
-            {((usage?.total_output_tokens || 0) + (usage?.total_thinking_tokens || 0)).toLocaleString()}
-          </div>
-          <div className="text-[11px] text-slate-400 dark:text-slate-500">Hard cap ≤ 16,384 / call</div>
-        </div>
-      </div>
-
-      {/* Model Router Settings */}
-      {cfg && (
-        <form onSubmit={handleSaveSettings} className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Settings2 className="h-4 w-4 text-blue-600 dark:text-blue-400" /> Model Router Slots &amp; Credentials
-            </h2>
-            <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-              GEMINI_API_KEY: {cfg.gemini_api_key_set ? "Configured ✓" : "Not set"}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Gemini API Key (leave blank to keep)</label>
-              <input
-                type="password"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder={cfg.gemini_api_key_set ? "•••••••••••• (set)" : "AIza..."}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">OCR_MODEL (Local $0)</label>
-              <input
-                value={cfg.ocr_model}
-                onChange={(e) => setCfg({ ...cfg, ocr_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">OLLAMA_BASE_URL</label>
-              <input
-                value={cfg.ollama_base_url}
-                onChange={(e) => setCfg({ ...cfg, ollama_base_url: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOLUTION_MODEL (Agent 2 Blind Solver)</label>
-              <input
-                value={cfg.solution_model}
-                onChange={(e) => setCfg({ ...cfg, solution_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOLUTION_THINKING_LEVEL</label>
-              <select
-                value={cfg.solution_thinking_level}
-                onChange={(e) => setCfg({ ...cfg, solution_thinking_level: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              >
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">ESCALATE_ON_SYMPY_FAIL</label>
-              <label className="flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
-                <input
-                  type="checkbox"
-                  checked={cfg.escalate_on_sympy_fail}
-                  onChange={(e) => setCfg({ ...cfg, escalate_on_sympy_fail: e.target.checked })}
-                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Retry once at thinking_level=&quot;high&quot;</span>
-              </label>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOCRATIC_HINT_MODEL (3-Attempt Gate)</label>
-              <input
-                value={cfg.socratic_hint_model}
-                onChange={(e) => setCfg({ ...cfg, socratic_hint_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SOCRATIC_HINT_THINKING_LEVEL</label>
-              <select
-                value={cfg.socratic_hint_thinking_level}
-                onChange={(e) => setCfg({ ...cfg, socratic_hint_thinking_level: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              >
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">TRANSCRIBER_MODEL (Handwritten Step A)</label>
-              <input
-                value={cfg.transcriber_model}
-                onChange={(e) => setCfg({ ...cfg, transcriber_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">GRADER_STANDARD_MODEL (Easy / Medium)</label>
-              <input
-                value={cfg.grader_standard_model}
-                onChange={(e) => setCfg({ ...cfg, grader_standard_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">GRADER_HARD_MODEL (Hard 20+m)</label>
-              <input
-                value={cfg.grader_hard_model}
-                onChange={(e) => setCfg({ ...cfg, grader_hard_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SCORER_MODEL (Flex/Batch 50% off)</label>
-              <input
-                value={cfg.scorer_model}
-                onChange={(e) => setCfg({ ...cfg, scorer_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SCORER_FALLBACK_MODEL</label>
-              <input
-                value={cfg.scorer_fallback_model}
-                onChange={(e) => setCfg({ ...cfg, scorer_fallback_model: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SCORER_TIER</label>
-              <select
-                value={cfg.scorer_tier}
-                onChange={(e) => setCfg({ ...cfg, scorer_tier: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              >
-                <option value="flex">flex (50% off)</option>
-                <option value="batch">batch (50% off)</option>
-                <option value="standard">standard</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">MAX_OUTPUT_TOKENS (Cap ≤ 16384)</label>
-              <input
-                type="number"
-                min={256}
-                max={16384}
-                value={cfg.max_output_tokens}
-                onChange={(e) => setCfg({ ...cfg, max_output_tokens: Number(e.target.value) })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-            >
-              <Save className="h-3.5 w-3.5" /> Save Settings
-            </button>
-          </div>
+    <div className="analytics space-y-6">
+      <h1 className="text-3xl font-semibold tracking-tight">Analytics &amp; settings</h1>
+      <nav className="tabs" aria-label="Analytics and settings">
+        {tabs.map(({ href, key, icon: Icon, name }) => <Link key={key} href={href} aria-current={tab === key ? "page" : undefined}>
+          <Icon size={17} />{name}
+        </Link>)}
+      </nav>
+      {saved && <p role="status" className="notice"><CheckCircle2 size={16}/>{saved}</p>}
+      {error && <p className="notice error" role="alert">{error}</p>}
+      {tab === "settings" && cfg && (
+        <form onSubmit={saveSettings} className="panel space-y-5 p-5 sm:p-7">
+          <h2>Models and credentials</h2>
+          <fieldset className="grid gap-5 md:grid-cols-2 lg:grid-cols-3" disabled={busy}>
+            <label className="field">Gemini API key
+              <input type="password" autoComplete="new-password" value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)}
+                placeholder={cfg.gemini_api_key_set ? "Configured · Leave blank to keep" : "Enter API key"} />
+            </label>
+            {modelFields.map(([key, label, options]) => {
+              const props = { value: String(cfg[key]), onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+                setCfg({ ...cfg, [key]: e.target.value }) };
+              return <label className="field" key={key}>{label}
+                {options ? <select {...props}>{options.map(option => <option key={option}>{option}</option>)}</select>
+                  : <input {...props} />}
+              </label>;
+            })}
+            <label className="field">Maximum output tokens
+              <input type="number" min={256} max={16384} required value={cfg.max_output_tokens}
+                onChange={e => setCfg({ ...cfg, max_output_tokens: Number(e.target.value) })} />
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={cfg.escalate_on_sympy_fail}
+                onChange={e => setCfg({ ...cfg, escalate_on_sympy_fail: e.target.checked })} />
+              Retry with high thinking if SymPy fails
+            </label>
+          </fieldset>
+          <div className="flex justify-end"><button className="btn primary" disabled={busy}><Save size={16}/> Save settings</button></div>
         </form>
       )}
-
-      {/* Modular SKILL.md Editor */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <FileCode2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" /> Modular skills/*.md Editor
-          </h2>
-          <div className="flex items-center gap-2">
-            <input
-              value={newSkillName}
-              onChange={(e) => setNewSkillName(e.target.value)}
-              placeholder="custom-skill.md"
-              className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-mono dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
-            <button
-              type="button"
-              onClick={handleCreateCustomSkill}
-              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            >
-              + New Skill
-            </button>
+      {tab === "skills" && skills && (
+        <section className="panel space-y-5 p-5 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2>Skill instructions</h2>
+            <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); saveSkill(true); }}>
+              <label className="field min-w-0 flex-1">
+                <input aria-label="New skill filename" placeholder="custom-skill.md" value={newName} disabled={busy}
+                  onChange={e => setNewName(e.target.value)} />
+              </label>
+              <button className="btn" disabled={busy || !newName.trim()}><Plus size={16} /> New skill</button>
+            </form>
           </div>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {skills.map((s) => (
-            <button
-              key={s.filename}
-              type="button"
-              onClick={() => {
-                setSelectedSkill(s);
-                setSkillContent(s.content);
-              }}
-              className={`rounded-lg px-3 py-1.5 font-mono text-xs transition ${
-                selectedSkill?.filename === s.filename
-                  ? "bg-indigo-600 text-white font-semibold"
-                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-              }`}
-            >
+          <div className="flex flex-wrap gap-2">
+            {skills.map(s => <button key={s.filename} disabled={busy} className={selected === s.filename ? "study-tag" : "btn"}
+              aria-pressed={selected === s.filename} onClick={() => { setSelected(s.filename); setContent(s.content); setSaved(""); }}>
               {s.filename}
-            </button>
-          ))}
-        </div>
-
-        {selectedSkill && (
-          <div className="space-y-2">
-            <textarea
-              rows={10}
-              value={skillContent}
-              onChange={(e) => setSkillContent(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 p-3 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleSaveSkill}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-              >
-                <Save className="h-3.5 w-3.5" /> Save {selectedSkill.filename}
-              </button>
-            </div>
+            </button>)}
           </div>
-        )}
-      </section>
-
-      {/* Recent API Usage Ledger */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3 dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Recent API Usage Ledger</h2>
+          {selected && <>
+            <label className="field"><textarea aria-label={selected} className="font-mono" rows={14} value={content}
+              disabled={busy} onChange={e => setContent(e.target.value)} /></label>
+            <div className="flex justify-end"><button className="btn primary" disabled={busy} onClick={() => saveSkill(false)}>
+              <Save size={16} /> Save skill
+            </button></div>
+          </>}
+        </section>
+      )}
+      {tab === "usage" && <>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-5">
+          {metrics.map(({label, icon: Icon, value, note}) => <section key={label} className="panel metric">
+            <p><Icon size={17}/>{label}</p>
+            <strong>{usage ? value : "—"}</strong>
+            <span>{usage ? note : "Waiting for data"}</span>
+          </section>)}
+        </div>
+        <section className="panel space-y-4 p-5">
+          <h2>Recent API calls</h2>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-xs min-w-[790px]">
             <thead>
               <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="py-2 pr-3">Task</th>
@@ -400,12 +211,12 @@ export default function SpendAnalyticsPage() {
             <tbody className="divide-y divide-slate-100 font-mono dark:divide-slate-800">
               {(usage?.recent_calls || []).length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-4 text-center text-slate-400 dark:text-slate-500 font-sans">
+                  <td colSpan={7} className="py-12 text-center text-[var(--muted)] font-sans">
                     No API calls logged yet.
                   </td>
                 </tr>
               ) : (
-                usage?.recent_calls.map((c) => (
+                usage?.recent_calls?.map((c) => (
                   <tr key={c.id}>
                     <td className="py-2 pr-3 text-slate-800 dark:text-slate-200">{c.task_type}</td>
                     <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">{c.model}</td>
@@ -426,7 +237,8 @@ export default function SpendAnalyticsPage() {
             </tbody>
           </table>
         </div>
-      </section>
+        </section>
+      </>}
     </div>
   );
 }

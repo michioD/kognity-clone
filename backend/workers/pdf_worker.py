@@ -117,7 +117,7 @@ def cmd_crop_auto(req: dict) -> dict:
                 break
             page = doc[page_idx]
             page_rect = page.rect
-            text_dict = page.get_text("dict")
+            text_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
             anchors = []
             for block in text_dict.get("blocks", []):
                 if block.get("type") != 0:
@@ -258,9 +258,7 @@ def cmd_transcribe_media(req: dict) -> dict:
         }
 
 
-def main():
-    raw = sys.stdin.read()
-    req = json.loads(raw)
+def dispatch(req):
     op = req.get("op")
     try:
         if op == "extract_pdf":
@@ -277,8 +275,16 @@ def main():
             res = {"ok": False, "error": f"Unknown op: {op}"}
     except Exception as exc:
         res = {"ok": False, "error": str(exc)}
-    sys.stdout.write(json.dumps(res))
-    sys.stdout.flush()
+    return res
+
+
+def main():
+    if "--stream" in sys.argv:
+        # One JSON object per line. Keep PyMuPDF loaded for this upload only.
+        for line in sys.stdin:
+            print(json.dumps(dispatch(json.loads(line))), flush=True)
+    else:
+        sys.stdout.write(json.dumps(dispatch(json.load(sys.stdin))))
 
 
 if __name__ == "__main__":

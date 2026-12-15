@@ -118,11 +118,20 @@ def _expand_exercise_clip(page, base_clip, title: str, exercise_text: str):
         anchor_rect = fitz.Rect(matched_rects[0])
         for mr in matched_rects[1:]:
             anchor_rect |= mr
-        # Union with generous padding around matched text lines
-        clip.x0 = min(clip.x0, anchor_rect.x0 - 24.0)
-        clip.x1 = max(clip.x1, anchor_rect.x1 + 24.0)
-        clip.y0 = min(clip.y0, anchor_rect.y0 - 22.0)
-        clip.y1 = max(clip.y1, anchor_rect.y1 + 36.0)
+        # If base_clip was a full-page fallback, frame directly around matched lines with generous redundancy
+        if base_clip.height >= pr.height * 0.75:
+            clip = fitz.Rect(
+                min(pr.x0 + pr.width * 0.02, anchor_rect.x0 - 24.0),
+                max(pr.y0, anchor_rect.y0 - 28.0),
+                max(pr.x1 - pr.width * 0.02, anchor_rect.x1 + 24.0),
+                min(pr.y1, anchor_rect.y1 + 44.0),
+            )
+        else:
+            # Union with generous padding around matched text lines
+            clip.x0 = min(clip.x0, anchor_rect.x0 - 24.0)
+            clip.x1 = max(clip.x1, anchor_rect.x1 + 24.0)
+            clip.y0 = min(clip.y0, anchor_rect.y0 - 22.0)
+            clip.y1 = max(clip.y1, anchor_rect.y1 + 36.0)
 
     # 3. Snap to whole text lines so no top/bottom/left/right line is ever sliced in half
     for _ in range(2):

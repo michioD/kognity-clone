@@ -10,6 +10,7 @@ import (
 
 	"kognity-backend/internal/config"
 	"kognity-backend/internal/llm"
+	"kognity-backend/internal/typstengine"
 	"kognity-backend/internal/workers"
 )
 
@@ -20,6 +21,7 @@ type Server struct {
 	SymPy     *workers.WarmSymPyWorker
 	PDFHelper *workers.PDFHelper
 	Router    llm.Generator
+	Typst     *typstengine.Renderer
 	Mux       *http.ServeMux
 
 	imports     sync.Map // Course IDs being indexed
@@ -34,6 +36,7 @@ func NewServer(db *sql.DB, cfg *config.Settings, sympy *workers.WarmSymPyWorker,
 		SymPy:       sympy,
 		PDFHelper:   pdfHelper,
 		Router:      router,
+		Typst:       typstengine.NewRenderer(),
 		Mux:         http.NewServeMux(),
 		ocrInFlight: make(map[int]bool),
 	}

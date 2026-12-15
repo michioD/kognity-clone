@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"kognity-backend/internal/config"
+	"kognity-backend/internal/grading"
 	"kognity-backend/internal/llm"
 	"kognity-backend/internal/typstengine"
 	"kognity-backend/internal/workers"
@@ -67,6 +68,19 @@ func (s *Server) triggerOCRAsync(problemID int) {
 			s.ocrMu.Unlock()
 		}()
 		_, _, _ = llm.ConvertProblemCropLocalOCR(context.Background(), s.DB, s.Cfg, problemID, false)
+	}()
+}
+
+func (s *Server) triggerSolveAsync(problemID, variantID int) {
+	if s.Router == nil {
+		return
+	}
+	rt := s.Router.GetRuntimeSettings(s.readConn())
+	if rt.GeminiAPIKey == "" && rt.OpenAICompatBaseURL == "" {
+		return
+	}
+	go func() {
+		_, _, _ = grading.EnsureAgent2Ready(context.Background(), s.DB, s.Cfg, s.SymPy, problemID, variantID, s.Router)
 	}()
 }
 
@@ -189,6 +203,7 @@ func (s *Server) registerRoutes() {
 
 	// Grading
 	s.Mux.HandleFunc("POST /api/grading/submit", s.handleSubmitAnswer)
+	s.Mux.HandleFunc("POST /api/grading/submit/stream", s.handleSubmitAnswerStream)
 	s.Mux.HandleFunc("POST /api/grading/photo/transcribe", s.handlePhotoTranscribe)
 	s.Mux.HandleFunc("POST /api/grading/photo/{attempt_id}/confirm", s.handlePhotoConfirm)
 	s.Mux.HandleFunc("GET /api/grading/attempts", s.handleListAttempts)

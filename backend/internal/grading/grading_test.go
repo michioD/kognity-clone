@@ -312,3 +312,35 @@ func TestHintGateQMatrixAndVariantsAndSymPySafety(t *testing.T) {
 		t.Fatalf("Expected max 3 cached variants, got %d", varCount)
 	}
 }
+
+func TestMultiPartDeterministicGradeAndStream(t *testing.T) {
+	conn, cfg, sympy := newTestEnv(t)
+	now := db.UtcNowISO()
+	_, _ = conn.Exec("INSERT INTO courses (slug, code, title, created_at, updated_at) VALUES ('arch','ARCH','Arch',?,?)", now, now)
+	_, _ = conn.Exec("INSERT INTO topics (course_id, slug, title) VALUES (1,'t1','T1')")
+	_, _ = conn.Exec("INSERT INTO subtopics (course_id, topic_id, slug, title) VALUES (1,1,'s1','1.1')")
+	_, _ = conn.Exec("INSERT INTO problems (id, course_id, topic_id, subtopic_id, source_type, title, problem_markdown, ocr_status, difficulty_tier, source_hash, created_at, updated_at) VALUES (1, 1, 1, 1, 'pdf_crop', 'Binary to Hex', 'Convert 3 binary values.', 'done', 'easy', 'mp_1', ?, ?)", now, now)
+	_, _ = conn.Exec(`
+		INSERT INTO reference_solutions (
+			problem_id, variant_id, status, model_used, thinking_level, solution_markdown,
+			steps_json, final_answer, acceptable_equivalents_json, rubric_json, sympy_verified, completed_at, created_at
+		) VALUES (1, 0, 'READY', 'gemini-3-flash-preview', 'low', '(a) 0x2D (b) 0xF0 (c) 0xA5C3', '[]', '(a) 0x2D, (b) 0xF0, (c) 0xA5C3', '[]', '[]', 1, ?, ?)
+	`, now, now)
+
+	var stages []string
+	att, err := SubmitTextAttemptStream(
+		context.Background(), conn, cfg, sympy, 1,
+		"0x2d\n\n0xF0\n\n0xA5C3", 12, &spyGenerator{},
+		func(s string) { stages = append(stages, s) },
+		func(d string) {},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !att.IsCorrect || att.GraderModel != "deterministic" {
+		t.Fatalf("Expected multi-part deterministic pass, got isCorrect=%v model=%s verdict=%v", att.IsCorrect, att.GraderModel, att.Verdict)
+	}
+	if len(stages) == 0 || stages[0] != "agent2" {
+		t.Fatalf("Expected stage emission starting with agent2, got %v", stages)
+	}
+}

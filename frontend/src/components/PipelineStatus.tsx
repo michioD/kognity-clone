@@ -66,7 +66,7 @@ export function PipelineStatus({
             Agent 2: neon/medium
           </div>
           <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-            {agent2Step ? `${agent2Step.model}/${agent2Step.thinking_level} (${agent2Step.latency_ms ?? 0}ms)` : agent2Status === "READY" ? "Cached READY" : "Dwell prefetch (15s)"}
+            {agent2Step ? `${agent2Step.model}/${agent2Step.thinking_level} (${agent2Step.latency_ms ?? 0}ms)` : agent2Status === "READY" ? "Cached READY" : "Warming on open"}
           </div>
         </div>
 

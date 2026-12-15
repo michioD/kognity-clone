@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"kognity-backend/internal/config"
@@ -244,6 +245,36 @@ func SubmitTextAttempt(
 	activeSeconds int,
 	router llm.Generator,
 ) (models.AttemptOut, error) {
+	return submitTextAttemptCore(ctx, conn, cfg, sympy, problemID, userAnswerText, activeSeconds, router, nil, nil)
+}
+
+func SubmitTextAttemptStream(
+	ctx context.Context,
+	conn *sql.DB,
+	cfg *config.Settings,
+	sympy workers.SymPyVerifier,
+	problemID int,
+	userAnswerText string,
+	activeSeconds int,
+	router llm.Generator,
+	onStage func(string),
+	onDelta func(string),
+) (models.AttemptOut, error) {
+	return submitTextAttemptCore(ctx, conn, cfg, sympy, problemID, userAnswerText, activeSeconds, router, onStage, onDelta)
+}
+
+func submitTextAttemptCore(
+	ctx context.Context,
+	conn *sql.DB,
+	cfg *config.Settings,
+	sympy workers.SymPyVerifier,
+	problemID int,
+	userAnswerText string,
+	activeSeconds int,
+	router llm.Generator,
+	onStage func(string),
+	onDelta func(string),
+) (models.AttemptOut, error) {
 	tStart := time.Now()
 	prob, err := loadProblemContext(conn, problemID)
 	if err != nil {
@@ -270,6 +301,9 @@ func SubmitTextAttempt(
 	}
 
 	// Step 1: Hard dependency gate — Agent 2 MUST be READY first
+	if onStage != nil {
+		onStage("agent2")
+	}
 	ref, agent2Trace, err := EnsureAgent2Ready(ctx, conn, cfg, sympy, problemID, variantID, router)
 	if err != nil {
 		return models.AttemptOut{}, err
@@ -351,12 +385,15 @@ func SubmitTextAttempt(
 		score = det.Score
 		isCorrect = det.IsCorrect
 	} else {
+		if onStage != nil {
+			onStage("agent1")
+		}
 		res, ierr := conn.Exec(`
 			INSERT INTO attempts (
 				problem_id, variant_id, course_id, subtopic_id, attempt_number, review_mode,
 				submission_mode, user_answer_text, active_seconds, status,
 				agent2_completed_at, agent1_started_at, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, 'worded', ?, ?, 'graded', ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, 'worded', ?, ?, 'grading', ?, ?, ?)
 		`,
 			problemID, variantID, prob.CourseID, prob.SubtopicID, attemptNumber, reviewMode,
 			userAnswerText, activeSeconds, agent2CompletedDt.Format(time.RFC3339Nano),
@@ -367,8 +404,20 @@ func SubmitTextAttempt(
 		}
 		attemptID, _ = res.LastInsertId()
 		attInt := int(attemptID)
-		gradeOut, agent1Trace, gerr := GradeWithAgent1(ctx, conn, cfg, prob, ref, userAnswerText, reviewMode, "", &attInt, router)
+
+		var gradeOut Agent1GradeOutcome
+		var agent1Trace map[string]any
+		var gerr error
+		if onDelta != nil {
+			gradeOut, agent1Trace, gerr = StreamGradeWithAgent1(ctx, conn, cfg, prob, ref, userAnswerText, reviewMode, "", &attInt, router, func(d string) error {
+				onDelta(d)
+				return nil
+			})
+		} else {
+			gradeOut, agent1Trace, gerr = GradeWithAgent1(ctx, conn, cfg, prob, ref, userAnswerText, reviewMode, "", &attInt, router)
+		}
 		if gerr != nil {
+			_, _ = conn.Exec("DELETE FROM attempts WHERE id = ?", attemptID)
 			return models.AttemptOut{}, gerr
 		}
 		pipelineTrace = append(pipelineTrace, agent1Trace)
@@ -384,7 +433,7 @@ func SubmitTextAttempt(
 		}
 		_, _ = conn.Exec(`
 			UPDATE attempts SET
-				verdict = ?, score = ?, is_correct = ?, rubric_breakdown_json = ?,
+				status = 'graded', verdict = ?, score = ?, is_correct = ?, rubric_breakdown_json = ?,
 				error_location = ?, feedback_markdown = ?, socratic_hint = ?,
 				failed_kc_ids_json = ?, grader_model = ?, agent1_completed_at = ?,
 				pipeline_trace_json = ?, total_cost_usd = ?, latency_ms = ?
@@ -424,13 +473,30 @@ func SubmitPhotoStepA(
 	variantID := prob.ActiveVariantIndex
 	imgAbs := filepath.Join(cfg.ResolvedUploadsDir(), imageRelPath)
 
-	transData, transTrace, err := TranscribeHandwrittenImage(ctx, conn, cfg, courseNotation, prob, imgAbs, router)
-	if err != nil {
-		return models.AttemptOut{}, err
+	// Run isolated Agent 2 blind solve concurrently with Step A handwriting transcription
+	var transData, transTrace map[string]any
+	var transErr error
+	var ref *ReferenceRow
+	var agent2Trace []map[string]any
+	var refErr error
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		transData, transTrace, transErr = TranscribeHandwrittenImage(ctx, conn, cfg, courseNotation, prob, imgAbs, router)
+	}()
+	go func() {
+		defer wg.Done()
+		ref, agent2Trace, refErr = EnsureAgent2Ready(ctx, conn, cfg, sympy, problemID, variantID, router)
+	}()
+	wg.Wait()
+
+	if transErr != nil {
+		return models.AttemptOut{}, transErr
 	}
-	ref, agent2Trace, err := EnsureAgent2Ready(ctx, conn, cfg, sympy, problemID, variantID, router)
-	if err != nil {
-		return models.AttemptOut{}, err
+	if refErr != nil {
+		return models.AttemptOut{}, refErr
 	}
 
 	trace := append([]map[string]any{transTrace}, agent2Trace...)

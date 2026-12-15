@@ -331,6 +331,9 @@ func (s *Server) handleGetProblem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Problem not found")
 		return
 	}
+	if detail.ReferenceStatus != "READY" && !detail.Conquered {
+		s.triggerSolveAsync(pid, vInfo.VariantID)
+	}
 	if detail.NextProblemID != nil {
 		s.triggerOCRAsync(int(*detail.NextProblemID))
 	}

@@ -5,6 +5,9 @@ const backendInternal = process.env.BACKEND_INTERNAL_URL || "http://127.0.0.1:80
 const nextConfig: NextConfig = {
   output: "standalone",
   devIndicators: false,
+  experimental: {
+    proxyTimeout: 180_000,
+  },
   images: {
     unoptimized: true,
   },

@@ -12,6 +12,41 @@ interface DiagramUploaderProps {
   onStageChange?: (stage: "idle" | "transcribe" | "agent1") => void;
 }
 
+async function downscaleImageForUpload(file: File): Promise<File> {
+  if (typeof document === "undefined" || file.size <= 400_000) return file;
+  try {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = url;
+      });
+      const maxDim = 1600;
+      const longest = Math.max(img.naturalWidth, img.naturalHeight);
+      if (!longest || (longest <= maxDim && file.size <= 900_000)) return file;
+      const scale = Math.min(1, maxDim / longest);
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, "image/jpeg", 0.85));
+      if (!blob || blob.size >= file.size) return file;
+      const stem = file.name.replace(/\.[^.]+$/, "") || "submission";
+      return new File([blob], `${stem}.jpg`, { type: "image/jpeg" });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return file;
+  }
+}
+
 export function DiagramUploader({
   problemId,
   activeSeconds,
@@ -30,10 +65,11 @@ export function DiagramUploader({
     setError(null);
     onStageChange?.("transcribe");
     try {
+      const preparedFile = await downscaleImageForUpload(file);
       const fd = new FormData();
       fd.append("problem_id", String(problemId));
       fd.append("active_seconds", String(activeSeconds));
-      fd.append("file", file);
+      fd.append("file", preparedFile);
       const attempt = await apiFetch<AttemptOut>("/api/grading/photo/transcribe", {
         method: "POST",
         body: fd,

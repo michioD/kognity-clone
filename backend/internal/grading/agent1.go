@@ -36,11 +36,81 @@ var hexBitsRe = regexp.MustCompile(`^[0-9a-f]{2,16}$`)
 var stripNumJunkRe = regexp.MustCompile("[" + `\s,$` + "`" + `]+`)
 var fracRe = regexp.MustCompile(`^-?\d+(?:\.\d+)?/-?\d+(?:\.\d+)?$`)
 
-func normalizeText(s string) string {
-	t := strings.ToLower(strings.TrimSpace(s))
-	t = strings.ReplaceAll(t, "$", "")
-	t = strings.ReplaceAll(t, "`", "")
-	return spaceRe.ReplaceAllString(t, " ")
+var stripPartPrefixRe = regexp.MustCompile(`^(?:\([a-zA-Z0-9]+\)|[a-zA-Z0-9]+[).:])\s*`)
+var inlineSubPartSplitRe = regexp.MustCompile(`\s*(?:\([a-zA-Z0-9]+\)|[;\n]+)\s*`)
+
+func stripPartLabel(s string) string {
+	t := strings.TrimSpace(s)
+	return strings.TrimSpace(stripPartPrefixRe.ReplaceAllString(t, ""))
+}
+
+func splitAnswerParts(s string) []string {
+	raw := strings.TrimSpace(s)
+	if raw == "" {
+		return nil
+	}
+	var chunks []string
+	if strings.Contains(raw, "\n") || strings.Contains(raw, ";") || inlineSubPartSplitRe.MatchString(raw) {
+		chunks = inlineSubPartSplitRe.Split(raw, -1)
+	} else if strings.Contains(raw, ",") {
+		chunks = strings.Split(raw, ",")
+	} else {
+		chunks = []string{raw}
+	}
+	var out []string
+	for _, c := range chunks {
+		c = stripPartLabel(c)
+		if c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func sameRadixKind(a, b string) (int64, int64, bool) {
+	ca := strings.ToLower(stripBitJunkRe.ReplaceAllString(strings.TrimSpace(a), ""))
+	cb := strings.ToLower(stripBitJunkRe.ReplaceAllString(strings.TrimSpace(b), ""))
+	isBin := func(x string) bool { return strings.HasPrefix(x, "0b") || binBitsRe.MatchString(x) }
+	isHex := func(x string) bool { return strings.HasPrefix(x, "0x") || (hexBitsRe.MatchString(x) && strings.ContainsAny(x, "abcdef")) }
+	if (isBin(ca) && isBin(cb)) || (isHex(ca) && isHex(cb)) {
+		va, oka := parseIntBitOrHex(a)
+		vb, okb := parseIntBitOrHex(b)
+		return va, vb, oka && okb
+	}
+	return 0, 0, false
+}
+
+func partEquivalent(u, c string, tol float64, sympy workers.SymPyVerifier) bool {
+	if normalizeText(u) == normalizeText(c) {
+		return true
+	}
+	if va, vb, ok := sameRadixKind(u, c); ok {
+		return va == vb
+	}
+	if ua, ok1 := parseFloatVal(u); ok1 {
+		if ca, ok2 := parseFloatVal(c); ok2 {
+			allow := math.Max(1e-4, math.Abs(ca)*tol)
+			if math.Abs(ua-ca) <= allow {
+				return true
+			}
+		}
+	}
+	if strings.Contains(u, ",") && strings.Contains(c, ",") {
+		us := strings.Split(u, ",")
+		cs := strings.Split(c, ",")
+		if len(us) == len(cs) && len(us) > 1 {
+			for i := range us {
+				if !partEquivalent(stripPartLabel(us[i]), stripPartLabel(cs[i]), tol, sympy) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if sympy != nil && len(u) <= 48 && len(c) <= 48 && strings.ContainsAny(u+c, "+-*/^=") {
+		return sympy.CheckEquivalence(u, c, 1500*time.Millisecond)
+	}
+	return false
 }
 
 func parseIntBitOrHex(s string) (int64, bool) {
@@ -106,6 +176,13 @@ type ProblemContext struct {
 	ActiveVariantIndex      int
 	FailedAttemptsCurrent   int
 	HintsUsedCurrent        int
+}
+
+func normalizeText(s string) string {
+	t := strings.ToLower(strings.TrimSpace(s))
+	t = strings.ReplaceAll(t, "$", "")
+	t = strings.ReplaceAll(t, "`", "")
+	return spaceRe.ReplaceAllString(t, " ")
 }
 
 func TryDeterministicGrade(
@@ -281,6 +358,38 @@ func TryDeterministicGrade(
 		}
 	}
 
+	// 5. Multi-part deterministic equivalence ((a)/(b)/(c), newline/semicolon/comma lists)
+	tol := 0.01
+	if tv, ok := detMeta["tolerance"].(float64); ok && tv > 0 {
+		tol = tv
+	}
+	userParts := splitAnswerParts(userRaw)
+	if len(userParts) >= 2 && len(userParts) <= 20 {
+		for _, tgt := range allTargets {
+			canonParts := splitAnswerParts(tgt)
+			if len(canonParts) != len(userParts) {
+				continue
+			}
+			allMatch := true
+			for i := range userParts {
+				if !partEquivalent(userParts[i], canonParts[i], tol, sympy) {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
+				return DeterministicGradeOutcome{
+					Resolved:         true,
+					IsCorrect:        true,
+					Score:            1.0,
+					Verdict:          "CORRECT",
+					FeedbackMarkdown: fmt.Sprintf("All %d parts match the verified reference answer **`%s`** ($0.00 deterministic check).", len(userParts), canonical),
+					Method:           "multi_part_deterministic",
+				}
+			}
+		}
+	}
+
 	return DeterministicGradeOutcome{Resolved: false}
 }
 
@@ -360,8 +469,7 @@ type Agent1GradeOutcome struct {
 	LatencyMs        int
 }
 
-func GradeWithAgent1(
-	ctx context.Context,
+func buildAgent1GradeRequest(
 	conn *sql.DB,
 	cfg *config.Settings,
 	prob ProblemContext,
@@ -370,12 +478,7 @@ func GradeWithAgent1(
 	reviewMode string,
 	uploadedImageAbsPath string,
 	attemptID *int,
-	router llm.Generator,
-) (Agent1GradeOutcome, map[string]any, error) {
-	if ref == nil || ref.Status != "READY" {
-		return Agent1GradeOutcome{}, nil, fmt.Errorf("%w (problem %d)", ErrReferenceNotReady, prob.ID)
-	}
-
+) (llm.GenerateRequest, map[string]bool) {
 	var courseNotation string
 	_ = conn.QueryRow("SELECT notation_sheet FROM courses WHERE id = ?", prob.CourseID).Scan(&courseNotation)
 
@@ -414,13 +517,15 @@ func GradeWithAgent1(
 			"=== AGENT 2 VERIFIED REFERENCE SOLUTION (SymPy Verified: %v) ===\n%s\n\n"+
 			"Canonical Answer: %s\nRubric JSON: %s\n\n"+
 			"=== STUDENT SUBMISSION ===\n%s\n\n"+
-			"Grade strictly against Agent 2's reference solution and rubric. Return ONLY valid JSON.",
+			"Grade strictly against Agent 2's reference solution and rubric. Keep notes and feedback_markdown concise and surgical (1-3 sentences). Return ONLY valid JSON.",
 		reviewMode, kcLabel, stmt, ref.SympyVerified, ref.SolutionMarkdown, ref.FinalAnswer, ref.RubricJSON, userSubmissionMD,
 	)
 
 	slot := "grader_standard"
+	thinkingLevel := "low"
 	if prob.DifficultyTier == "hard" {
 		slot = "grader_hard"
+		thinkingLevel = "medium"
 	}
 	var imagePaths []string
 	if uploadedImageAbsPath != "" {
@@ -431,25 +536,23 @@ func GradeWithAgent1(
 
 	cid := prob.CourseID
 	pid := prob.ID
-	res, err := router.Generate(ctx, conn, llm.GenerateRequest{
+	return llm.GenerateRequest{
 		TaskType:         "agent1_grade",
 		Slot:             slot,
-		ThinkingLevel:    "medium",
+		ThinkingLevel:    thinkingLevel,
 		StaticPrefix:     staticPrefix,
 		PrefixHash:       prefixHash,
 		VariablePrompt:   varPrompt,
 		ImagePaths:       imagePaths,
 		ResponseMimeType: "application/json",
-		MaxOutputTokens:  6144,
+		MaxOutputTokens:  2048,
 		CourseID:         &cid,
 		ProblemID:        &pid,
 		AttemptID:        attemptID,
-	})
-	if err != nil {
-		return Agent1GradeOutcome{}, nil, err
-	}
+	}, validKCSlugs
+}
 
-	data := res.ParsedJSON
+func buildAgent1Outcome(data map[string]any, fallbackText, model, thinkingLevel string, costUSD float64, latencyMs int, validKCSlugs map[string]bool) (Agent1GradeOutcome, map[string]any) {
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -517,7 +620,7 @@ func GradeWithAgent1(
 	}
 	fb, _ := data["feedback_markdown"].(string)
 	if fb == "" {
-		fb = res.Text
+		fb = fallbackText
 	}
 
 	outcome := Agent1GradeOutcome{
@@ -529,19 +632,82 @@ func GradeWithAgent1(
 		FeedbackMarkdown: fb,
 		SocraticHint:     socHint,
 		FailedKCIDs:      failedKCs,
-		GraderModel:      res.Model,
-		CostUSD:          res.CostUSD,
-		LatencyMs:        res.LatencyMs,
+		GraderModel:      model,
+		CostUSD:          costUSD,
+		LatencyMs:        latencyMs,
 	}
 	traceEntry := map[string]any{
 		"step":           "agent1_grade",
 		"status":         "completed",
-		"model":          res.Model,
-		"thinking_level": res.ThinkingLevel,
+		"model":          model,
+		"thinking_level": thinkingLevel,
 		"verdict":        verdict,
 		"score":          outcome.Score,
-		"cost_usd":       res.CostUSD,
-		"latency_ms":     res.LatencyMs,
+		"cost_usd":       costUSD,
+		"latency_ms":     latencyMs,
 	}
-	return outcome, traceEntry, nil
+	return outcome, traceEntry
+}
+
+func GradeWithAgent1(
+	ctx context.Context,
+	conn *sql.DB,
+	cfg *config.Settings,
+	prob ProblemContext,
+	ref *ReferenceRow,
+	userSubmissionMD string,
+	reviewMode string,
+	uploadedImageAbsPath string,
+	attemptID *int,
+	router llm.Generator,
+) (Agent1GradeOutcome, map[string]any, error) {
+	if ref == nil || ref.Status != "READY" {
+		return Agent1GradeOutcome{}, nil, fmt.Errorf("%w (problem %d)", ErrReferenceNotReady, prob.ID)
+	}
+
+	req, validKCSlugs := buildAgent1GradeRequest(conn, cfg, prob, ref, userSubmissionMD, reviewMode, uploadedImageAbsPath, attemptID)
+	res, err := router.Generate(ctx, conn, req)
+	if err != nil {
+		return Agent1GradeOutcome{}, nil, err
+	}
+	out, trace := buildAgent1Outcome(res.ParsedJSON, res.Text, res.Model, res.ThinkingLevel, res.CostUSD, res.LatencyMs, validKCSlugs)
+	return out, trace, nil
+}
+
+func StreamGradeWithAgent1(
+	ctx context.Context,
+	conn *sql.DB,
+	cfg *config.Settings,
+	prob ProblemContext,
+	ref *ReferenceRow,
+	userSubmissionMD string,
+	reviewMode string,
+	uploadedImageAbsPath string,
+	attemptID *int,
+	router llm.Generator,
+	onDelta func(string) error,
+) (Agent1GradeOutcome, map[string]any, error) {
+	if ref == nil || ref.Status != "READY" {
+		return Agent1GradeOutcome{}, nil, fmt.Errorf("%w (problem %d)", ErrReferenceNotReady, prob.ID)
+	}
+
+	req, validKCSlugs := buildAgent1GradeRequest(conn, cfg, prob, ref, userSubmissionMD, reviewMode, uploadedImageAbsPath, attemptID)
+	var doneEv llm.StreamEvent
+	err := router.StreamGenerate(ctx, conn, req, func(ev llm.StreamEvent) error {
+		switch ev.Event {
+		case "delta":
+			if onDelta != nil && ev.Text != "" {
+				return onDelta(ev.Text)
+			}
+		case "done":
+			doneEv = ev
+		}
+		return nil
+	})
+	if err != nil {
+		return Agent1GradeOutcome{}, nil, err
+	}
+	parsed := llm.ParseJSONResponse(doneEv.FullText)
+	out, trace := buildAgent1Outcome(parsed, doneEv.FullText, doneEv.Model, doneEv.ThinkingLevel, doneEv.CostUSD, doneEv.LatencyMs, validKCSlugs)
+	return out, trace, nil
 }

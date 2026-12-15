@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -39,6 +40,46 @@ func (s *Server) handleSubmitAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, att)
+}
+
+func (s *Server) handleSubmitAnswerStream(w http.ResponseWriter, r *http.Request) {
+	var req models.SubmitAnswerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if req.ActiveSeconds < 0 {
+		req.ActiveSeconds = 0
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher, _ := w.(http.Flusher)
+
+	emit := func(payload any) {
+		b, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	att, err := grading.SubmitTextAttemptStream(
+		r.Context(), s.DB, s.Cfg, s.SymPy, req.ProblemID, req.UserAnswerText, req.ActiveSeconds, s.Router,
+		func(stage string) {
+			emit(map[string]any{"event": "stage", "stage": stage})
+		},
+		func(delta string) {
+			emit(map[string]any{"event": "delta", "text": delta})
+		},
+	)
+	if err != nil {
+		emit(map[string]any{"event": "error", "detail": err.Error()})
+		return
+	}
+	emit(map[string]any{"event": "done", "attempt": att})
 }
 
 func (s *Server) handlePhotoTranscribe(w http.ResponseWriter, r *http.Request) {

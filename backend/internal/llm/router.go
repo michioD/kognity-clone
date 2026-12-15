@@ -188,14 +188,24 @@ func ParseJSONResponse(rawText string) map[string]any {
 type Router struct {
 	cfg           *config.Settings
 	httpClient    *http.Client
+	sseClient     *http.Client
 	cooldownMu    sync.Mutex
 	cooldownUntil map[string]time.Time
 }
 
 func NewRouter(cfg *config.Settings) *Router {
+	baseDialer := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           baseDialer,
 		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       90 * time.Second,
+	}
+	sseTransport := &http.Transport{
+		DialContext:           baseDialer,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		MaxIdleConns:          32,
 		IdleConnTimeout:       90 * time.Second,
@@ -203,6 +213,7 @@ func NewRouter(cfg *config.Settings) *Router {
 	return &Router{
 		cfg:           cfg,
 		httpClient:    &http.Client{Transport: transport},
+		sseClient:     &http.Client{Transport: sseTransport},
 		cooldownUntil: make(map[string]time.Time),
 	}
 }
@@ -284,17 +295,18 @@ func cooldownForErr(err error) time.Duration {
 	if errors.As(err, &he) {
 		switch he.StatusCode {
 		case http.StatusTooManyRequests, http.StatusNotFound:
-			return 5 * time.Minute
+			return 15 * time.Minute
 		case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
 			return 60 * time.Second
 		default:
 			return 0
 		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return 5 * time.Minute
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return 15 * time.Minute
 	}
-	return 30 * time.Second
+	return 2 * time.Minute
 }
 
 func (r *Router) GetRuntimeSettings(conn *sql.DB) RuntimeSettings {
@@ -482,46 +494,91 @@ func extractGeminiText(g geminiResponse) string {
 	return sb.String()
 }
 
-func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string) (string, int, int, int, int, error) {
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", model)
-
-	doReq := func(includeThinking bool) (*http.Response, []byte, error) {
+func (r *Router) openGeminiSSE(ctx context.Context, apiKey, model, prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string) (*http.Response, error) {
+	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse", model)
+	doReq := func(includeThinking bool) (*http.Response, error) {
 		body, _ := json.Marshal(buildGeminiPayload(prompt, imagePaths, thinkingLevel, maxOut, responseMime, includeThinking))
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-goog-api-key", apiKey)
-		resp, err := r.httpClient.Do(req)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer resp.Body.Close()
-		rb, err := io.ReadAll(resp.Body)
-		return resp, rb, err
+		return r.sseClient.Do(req)
 	}
+	resp, err := doReq(true)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusBadRequest && thinkingLevel != "" && thinkingLevel != "none" {
+		_ = resp.Body.Close()
+		resp2, err2 := doReq(false)
+		if err2 != nil {
+			return nil, err2
+		}
+		resp = resp2
+	}
+	if resp.StatusCode >= 400 {
+		rb, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return nil, &geminiHTTPError{StatusCode: resp.StatusCode, Body: string(rb)}
+	}
+	return resp, nil
+}
 
-	resp, rb, err := doReq(true)
+func readGeminiSSE(body io.Reader, onDelta func(string) error) (string, int, int, int, int, error) {
+	var fullText strings.Builder
+	var inTok, cachedTok, outTok, thinkTok int
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		chunkRaw := strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+		if chunkRaw == "" || chunkRaw == "[DONE]" {
+			continue
+		}
+		var chunk geminiResponse
+		if json.Unmarshal([]byte(chunkRaw), &chunk) != nil {
+			continue
+		}
+		if delta := extractGeminiText(chunk); delta != "" {
+			fullText.WriteString(delta)
+			if onDelta != nil {
+				if err := onDelta(delta); err != nil {
+					return fullText.String(), inTok, cachedTok, outTok, thinkTok, err
+				}
+			}
+		}
+		u := chunk.UsageMetadata
+		if u.PromptTokenCount > 0 {
+			inTok = u.PromptTokenCount
+		}
+		if u.CachedContentTokenCount > 0 {
+			cachedTok = u.CachedContentTokenCount
+		}
+		if u.CandidatesTokenCount > 0 {
+			outTok = u.CandidatesTokenCount
+		}
+		if u.ThoughtsTokenCount > 0 {
+			thinkTok = u.ThoughtsTokenCount
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fullText.String(), inTok, cachedTok, outTok, thinkTok, err
+	}
+	return fullText.String(), inTok, cachedTok, outTok, thinkTok, nil
+}
+
+func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string) (string, int, int, int, int, error) {
+	resp, err := r.openGeminiSSE(ctx, apiKey, model, prompt, imagePaths, thinkingLevel, maxOut, responseMime)
 	if err != nil {
 		return "", 0, 0, 0, 0, err
 	}
-	if resp.StatusCode == http.StatusBadRequest && thinkingLevel != "" && thinkingLevel != "none" {
-		// Retry once without thinkingConfig only when the model rejects thinking_level (HTTP 400)
-		resp2, rb2, err2 := doReq(false)
-		if err2 == nil {
-			resp, rb = resp2, rb2
-		}
-	}
-	if resp.StatusCode >= 400 {
-		return "", 0, 0, 0, 0, &geminiHTTPError{StatusCode: resp.StatusCode, Body: string(rb)}
-	}
-	var parsed geminiResponse
-	if err := json.Unmarshal(rb, &parsed); err != nil {
-		return "", 0, 0, 0, 0, err
-	}
-	u := parsed.UsageMetadata
-	return extractGeminiText(parsed), u.PromptTokenCount, u.CachedContentTokenCount, u.CandidatesTokenCount, u.ThoughtsTokenCount, nil
+	defer resp.Body.Close()
+	return readGeminiSSE(resp.Body, nil)
 }
 
 func (r *Router) callOpenAICompat(ctx context.Context, baseURL, apiKey, model, prompt string, imagePaths []string, maxOut int) (string, int, int, error) {
@@ -679,36 +736,27 @@ func (r *Router) StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateR
 	}
 
 	t0 := time.Now()
-	body, _ := json.Marshal(buildGeminiPayload(fullPrompt, nil, effThinking, maxOut, "", true))
+	perAttempt := attemptTimeoutFor(req.TaskType, effThinking)
 	var resp *http.Response
 	var usedModel string
 	var lastErr error
+	var cancelAttempt context.CancelFunc = func() {}
 	for _, candidate := range r.candidateModels(model, "") {
-		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse", candidate)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-		if err != nil {
-			lastErr = err
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
 			break
 		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("x-goog-api-key", cfg.GeminiAPIKey)
-		rResp, err := r.httpClient.Do(httpReq)
+		cancelAttempt()
+		attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
+		cancelAttempt = cancel
+		rResp, err := r.openGeminiSSE(attemptCtx, cfg.GeminiAPIKey, candidate, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType)
 		if err != nil {
 			lastErr = err
 			if cd := cooldownForErr(err); cd > 0 {
 				r.markCooldown(candidate, cd)
 			}
-			continue
-		}
-		if rResp.StatusCode >= 400 {
-			rb, _ := io.ReadAll(rResp.Body)
-			_ = rResp.Body.Close()
-			he := &geminiHTTPError{StatusCode: rResp.StatusCode, Body: string(rb)}
-			lastErr = he
-			if cd := cooldownForErr(he); cd > 0 {
-				r.markCooldown(candidate, cd)
-			}
-			if rResp.StatusCode == http.StatusUnauthorized || rResp.StatusCode == http.StatusForbidden {
+			var he *geminiHTTPError
+			if errors.As(err, &he) && (he.StatusCode == http.StatusUnauthorized || he.StatusCode == http.StatusForbidden) {
 				break
 			}
 			continue
@@ -718,61 +766,28 @@ func (r *Router) StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateR
 		lastErr = nil
 		break
 	}
+	defer cancelAttempt()
 	if lastErr != nil || resp == nil {
 		return fmt.Errorf("gemini stream failed (%s): %w", model, lastErr)
 	}
 	model = usedModel
 	defer resp.Body.Close()
 
-	var fullText strings.Builder
-	var inTok, cachedTok, outTok, thinkTok int
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		chunkRaw := strings.TrimSpace(strings.TrimPrefix(line, "data: "))
-		if chunkRaw == "" || chunkRaw == "[DONE]" {
-			continue
-		}
-		var chunk geminiResponse
-		if json.Unmarshal([]byte(chunkRaw), &chunk) != nil {
-			continue
-		}
-		if delta := extractGeminiText(chunk); delta != "" {
-			fullText.WriteString(delta)
-			if err := onEvent(StreamEvent{Event: "delta", Text: delta}); err != nil {
-				return err
-			}
-		}
-		u := chunk.UsageMetadata
-		if u.PromptTokenCount > 0 {
-			inTok = u.PromptTokenCount
-		}
-		if u.CachedContentTokenCount > 0 {
-			cachedTok = u.CachedContentTokenCount
-		}
-		if u.CandidatesTokenCount > 0 {
-			outTok = u.CandidatesTokenCount
-		}
-		if u.ThoughtsTokenCount > 0 {
-			thinkTok = u.ThoughtsTokenCount
-		}
-	}
-	if err := scanner.Err(); err != nil {
+	fullText, inTok, cachedTok, outTok, thinkTok, err := readGeminiSSE(resp.Body, func(delta string) error {
+		return onEvent(StreamEvent{Event: "delta", Text: delta})
+	})
+	if err != nil {
 		return err
 	}
 
 	latencyMs := int(time.Since(t0).Milliseconds())
 	costUSD := EstimateCostUSD(model, inTok, cachedTok, outTok, thinkTok, effTier)
 	r.logUsage(conn, req.TaskType, model, effTier, effThinking, inTok, cachedTok, outTok, thinkTok,
-		costUSD, req.PrefixHash, req.CourseID, req.ProblemID, nil, latencyMs)
+		costUSD, req.PrefixHash, req.CourseID, req.ProblemID, req.AttemptID, latencyMs)
 
 	return onEvent(StreamEvent{
 		Event:         "done",
-		FullText:      fullText.String(),
+		FullText:      fullText,
 		Model:         model,
 		ThinkingLevel: effThinking,
 		CostUSD:       costUSD,

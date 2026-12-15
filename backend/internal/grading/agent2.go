@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"kognity-backend/internal/config"
@@ -152,6 +153,18 @@ func BuildBlindSolverInput(conn *sql.DB, problemID, variantID int) (models.Blind
 	}, courseID, notationSheet, nil
 }
 
+type solveFlight struct {
+	done  chan struct{}
+	ref   *ReferenceRow
+	trace []map[string]any
+	err   error
+}
+
+var (
+	solveMu      sync.Mutex
+	solveFlights = make(map[string]*solveFlight)
+)
+
 func SolveProblemBlind(
 	ctx context.Context,
 	conn *sql.DB,
@@ -174,7 +187,44 @@ func SolveProblemBlind(
 				"latency_ms":     0,
 			}}, nil
 		}
+
+		key := fmt.Sprintf("%d:%d", problemID, variantID)
+		solveMu.Lock()
+		if inFlight, ok := solveFlights[key]; ok {
+			solveMu.Unlock()
+			select {
+			case <-inFlight.done:
+				return inFlight.ref, inFlight.trace, inFlight.err
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+		flight := &solveFlight{done: make(chan struct{})}
+		solveFlights[key] = flight
+		solveMu.Unlock()
+
+		defer func() {
+			solveMu.Lock()
+			delete(solveFlights, key)
+			solveMu.Unlock()
+			close(flight.done)
+		}()
+		solveCtx, solveCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+		defer solveCancel()
+		flight.ref, flight.trace, flight.err = solveProblemBlindUncached(solveCtx, conn, cfg, sympy, problemID, variantID, router)
+		return flight.ref, flight.trace, flight.err
 	}
+	return solveProblemBlindUncached(ctx, conn, cfg, sympy, problemID, variantID, router)
+}
+
+func solveProblemBlindUncached(
+	ctx context.Context,
+	conn *sql.DB,
+	cfg *config.Settings,
+	sympy workers.SymPyVerifier,
+	problemID, variantID int,
+	router llm.Generator,
+) (*ReferenceRow, []map[string]any, error) {
 
 	tStart := time.Now()
 	blindInput, courseID, courseNotation, err := BuildBlindSolverInput(conn, problemID, variantID)
@@ -212,10 +262,17 @@ func SolveProblemBlind(
 	pidPtr := &problemID
 	cidPtr := &courseID
 
+	initThinking := ""
+	if blindInput.DifficultyTier == "easy" {
+		initThinking = "low"
+	} else if blindInput.DifficultyTier == "medium" && (rtCfg.SolutionThinkingLevel == "" || rtCfg.SolutionThinkingLevel == "high") {
+		initThinking = "medium"
+	}
+
 	res, err := router.Generate(ctx, conn, llm.GenerateRequest{
 		TaskType:         "agent2_solve",
 		Slot:             "solution",
-		ThinkingLevel:    "",
+		ThinkingLevel:    initThinking,
 		StaticPrefix:     staticPrefix,
 		PrefixHash:       prefixHash,
 		VariablePrompt:   varPrompt,

@@ -58,6 +58,30 @@ function capitalizeTier(tier: string): string {
   return tier.charAt(0).toUpperCase() + tier.slice(1);
 }
 
+function extractStreamingJsonField(raw: string, field: string): string {
+  const key = `"${field}"`;
+  const idx = raw.indexOf(key);
+  if (idx < 0) return "";
+  const colon = raw.indexOf(":", idx + key.length);
+  if (colon < 0) return "";
+  const openQuote = raw.indexOf('"', colon + 1);
+  if (openQuote < 0) return "";
+  let out = "";
+  for (let i = openQuote + 1; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\" && i + 1 < raw.length) {
+      const next = raw[++i];
+      if (next === "n") out += "\n";
+      else if (next === "t") out += "\t";
+      else if (next === '"' || next === "\\" || next === "/") out += next;
+      continue;
+    }
+    if (ch === '"') break;
+    out += ch;
+  }
+  return out;
+}
+
 export default function PracticeArenaPage() {
   const params = useParams<{ courseId: string; problemId: string }>();
   const courseId = Number(params.courseId);
@@ -78,6 +102,7 @@ export default function PracticeArenaPage() {
   const [inputMode, setInputMode] = useState<"text" | "photo">("text");
   const [answerText, setAnswerText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [streamFeedback, setStreamFeedback] = useState<string>("");
   const [variantBusy, setVariantBusy] = useState(false);
   const [showPipeline, setShowPipeline] = useState(false);
   const [runningStage, setRunningStage] = useState<
@@ -146,6 +171,7 @@ export default function PracticeArenaPage() {
     setRevealedSolution(null);
     setSelectedKcFilter(null);
     setAnswerText("");
+    setStreamFeedback("");
     loadProblem();
   }, [loadProblem]);
 
@@ -226,15 +252,25 @@ export default function PracticeArenaPage() {
     };
   }, [problem?.id, problem?.ocr_status, refreshProblemSilent]);
 
-  // 15-second dwell trigger for blind Agent 2 prefetch
+  // Poll quietly after problem open when backend is warming Agent 2 asynchronously
   useEffect(() => {
     if (!problem || problem.conquered || problem.reference_status === "READY") return;
-    if (prefetchFiredRef.current === problem.id) return;
-    const timer = setTimeout(() => {
-      triggerPrefetch();
-    }, 15000);
-    return () => clearTimeout(timer);
-  }, [problem, triggerPrefetch]);
+    let cancelled = false;
+    let polls = 0;
+    const interval = setInterval(async () => {
+      if (cancelled) return;
+      polls += 1;
+      const updated = await refreshProblemSilent();
+      if (cancelled) return;
+      if ((updated && updated.reference_status === "READY") || polls >= 6) {
+        clearInterval(interval);
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [problem?.id, problem?.reference_status, problem?.conquered, refreshProblemSilent]);
 
   const latestAttempt = attempts[0] || null;
 
@@ -272,20 +308,73 @@ export default function PracticeArenaPage() {
     if (!problem || !answerText.trim()) return;
     setSubmitting(true);
     setError(null);
+    setStreamFeedback("");
     setRunningStage(problem.reference_status === "READY" ? "agent1" : "agent2");
     try {
-      const attempt = await apiFetch<AttemptOut>("/api/grading/submit", {
+      const res = await fetch("/api/grading/submit/stream", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           problem_id: problem.id,
           user_answer_text: answerText.trim(),
           active_seconds: activeSeconds,
         }),
       });
-      setAttempts((prev) => [attempt, ...prev]);
-      await Promise.all([loadProblem(), refreshUsage()]);
+      if (!res.ok || !res.body) {
+        const text = await res.text().catch(() => "");
+        throw new Error(text || `Grading failed (${res.status})`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let rawJsonStream = "";
+      let finalAttempt: AttemptOut | null = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const payloadRaw = line.slice(6).trim();
+          if (!payloadRaw) continue;
+          let evt: { event?: string; stage?: string; text?: string; attempt?: AttemptOut; detail?: string };
+          try {
+            evt = JSON.parse(payloadRaw);
+          } catch {
+            continue;
+          }
+          if (evt.event === "stage") {
+            if (evt.stage === "agent2") setRunningStage("agent2");
+            else if (evt.stage === "agent1") setRunningStage("agent1");
+          } else if (evt.event === "delta" && evt.text) {
+            rawJsonStream += evt.text;
+            const fbPreview = extractStreamingJsonField(rawJsonStream, "feedback_markdown");
+            if (fbPreview) setStreamFeedback(fbPreview);
+          } else if (evt.event === "error") {
+            throw new Error(evt.detail || "Grading failed");
+          } else if (evt.event === "done" && evt.attempt) {
+            finalAttempt = evt.attempt;
+          }
+        }
+      }
+
+      if (!finalAttempt) {
+        throw new Error("Grading stream ended without a verdict.");
+      }
+
+      setAttempts((prev) => [finalAttempt, ...prev]);
+      setStreamFeedback("");
+      if (finalAttempt.is_correct) {
+        setDailySolved((prev) => (prev.includes(problem.id) ? prev : [...prev, problem.id]));
+      }
+      await Promise.all([refreshProblemSilent(), refreshUsage()]);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Grading failed");
+      setStreamFeedback("");
     } finally {
       setSubmitting(false);
       setRunningStage("idle");
@@ -295,7 +384,10 @@ export default function PracticeArenaPage() {
   const handlePhotoGraded = async (attempt: AttemptOut) => {
     setAttempts((prev) => [attempt, ...prev]);
     setRunningStage("idle");
-    await Promise.all([loadProblem(), refreshUsage()]);
+    if (attempt.is_correct && problem) {
+      setDailySolved((prev) => (prev.includes(problem.id) ? prev : [...prev, problem.id]));
+    }
+    await Promise.all([refreshProblemSilent(), refreshUsage()]);
   };
 
   const handleNewVariant = async () => {
@@ -454,7 +546,11 @@ export default function PracticeArenaPage() {
                 <span className="text-xs text-[var(--muted)]">Use $…$ for LaTeX</span>
                 <button type="submit" className="btn primary" disabled={submitting || variantBusy || !answerText.trim()}>
                   {submitting ? <Loader2 className="animate-spin" size={16}/> : <Send size={16}/>}
-                  {submitting ? "Checking…" : "Submit answer"}
+                  {submitting
+                    ? runningStage === "agent2"
+                      ? "Solving reference…"
+                      : "Grading…"
+                    : "Submit answer"}
                 </button>
               </div>
             </form>
@@ -463,6 +559,27 @@ export default function PracticeArenaPage() {
                 onGraded={handlePhotoGraded} onStageChange={setRunningStage} />
             </div>
           </section>
+
+        {submitting && (
+          <div
+            role="status"
+            className="rounded-2xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-2 text-sm"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>
+                {runningStage === "agent2"
+                  ? "Preparing verified reference solution…"
+                  : "Grading against reference solution…"}
+              </span>
+            </div>
+            {streamFeedback && (
+              <div className="text-slate-800 dark:text-slate-200">
+                <MathRenderer content={streamFeedback} />
+              </div>
+            )}
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="notice error">

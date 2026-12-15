@@ -24,11 +24,11 @@ func TestRouterCandidateFallbackAndCooldown(t *testing.T) {
 		t.Fatalf("expected cooling-down primary to move after ready fallback, got %v", cands2)
 	}
 
-	if d := cooldownForErr(context.DeadlineExceeded); d != 5*time.Minute {
-		t.Fatalf("expected 5m cooldown for timeout, got %v", d)
+	if d := cooldownForErr(context.DeadlineExceeded); d != 15*time.Minute {
+		t.Fatalf("expected 15m cooldown for timeout, got %v", d)
 	}
-	if d := cooldownForErr(&geminiHTTPError{StatusCode: http.StatusTooManyRequests}); d != 5*time.Minute {
-		t.Fatalf("expected 5m cooldown for 429, got %v", d)
+	if d := cooldownForErr(&geminiHTTPError{StatusCode: http.StatusTooManyRequests}); d != 15*time.Minute {
+		t.Fatalf("expected 15m cooldown for 429, got %v", d)
 	}
 	if d := cooldownForErr(&geminiHTTPError{StatusCode: http.StatusServiceUnavailable}); d != 60*time.Second {
 		t.Fatalf("expected 60s cooldown for 503, got %v", d)

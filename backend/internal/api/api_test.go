@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,5 +302,45 @@ func TestChunkedCourseUploadHTTP(t *testing.T) {
 	_ = json.NewDecoder(wDone.Body).Decode(&doneResp)
 	if doneResp.JobID == "" || doneResp.FileCount != 1 || doneResp.CourseSlug != "rl101" {
 		t.Fatalf("unexpected complete response: %+v", doneResp)
+	}
+}
+
+func TestStreamingGradingEndpointHTTP(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Load()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.CourseDir = filepath.Join(tmp, "course-dir")
+	cfg.SkillsDir = filepath.Join(tmp, "skills")
+
+	conn, err := db.InitDB(filepath.Join(tmp, "stream_grade.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	sympy := workers.NewWarmSymPyWorker(cfg.PythonExecutable(), cfg.WorkersDir())
+	pdfHelper := workers.NewPDFHelper(cfg.PythonExecutable(), cfg.WorkersDir())
+	h := NewServer(conn, cfg, sympy, pdfHelper, llm.NewRouter(cfg)).Handler()
+
+	_ = doReq(h, http.MethodPost, "/api/courses", models.CourseCreateRequest{Code: "SF2863", Title: "Systems Eng"})
+	wDrill := doReq(h, http.MethodPost, "/api/problems/drills/generate", map[string]any{
+		"course_slug": "sf2863", "difficulty_tier": "easy", "count": 1, "seed": 7,
+	})
+	var drills []map[string]any
+	_ = json.NewDecoder(wDrill.Body).Decode(&drills)
+	pid := int(drills[0]["id"].(float64))
+
+	var finalAns string
+	_ = conn.QueryRow("SELECT final_answer FROM reference_solutions WHERE problem_id = ? AND variant_id = 0", pid).Scan(&finalAns)
+
+	wStream := doReq(h, http.MethodPost, "/api/grading/submit/stream", models.SubmitAnswerRequest{
+		ProblemID: pid, UserAnswerText: finalAns, ActiveSeconds: 15,
+	})
+	if wStream.Code != 200 {
+		t.Fatalf("stream grading failed: status=%d body=%s", wStream.Code, wStream.Body.String())
+	}
+	body := wStream.Body.String()
+	if !strings.Contains(body, `"event":"stage"`) || !strings.Contains(body, `"event":"done"`) || !strings.Contains(body, `"is_correct":true`) {
+		t.Fatalf("expected SSE stage + done event with is_correct:true, got: %s", body)
 	}
 }

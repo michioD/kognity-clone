@@ -171,6 +171,8 @@ func (s *Server) registerRoutes() {
 	s.Mux.Handle("/api/uploads/", http.StripPrefix("/api/uploads/", http.FileServer(http.Dir(s.Cfg.ResolvedUploadsDir()))))
 
 	s.Mux.HandleFunc("GET /api/study/next", s.handleStudyNext)
+	s.Mux.HandleFunc("GET /api/study/quick", s.handleQuickQuestion)
+	s.Mux.HandleFunc("POST /api/study/quick", s.handleQuickAnswer)
 	s.Mux.HandleFunc("POST /api/study/{problem_id}/assessment", s.handleStudyAssessment)
 
 	// Courses

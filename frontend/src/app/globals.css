@@ -337,3 +337,6 @@ html:has(dialog[open]) { overflow: hidden; }
 @media (max-width: 1000px) { .practice { grid-template-columns: 220px minmax(0,1fr); } .practice > aside:last-child { grid-column: 2; } .practice:not(:has(.practice-set)) { grid-template-columns: minmax(0, 1fr); } .practice:not(:has(.practice-set)) > aside:last-child { grid-column: auto; } }
 @media (max-width: 700px) { .practice { display: flex; flex-direction: column; } .practice > * { width: 100%; } .practice-set { position: static; } .practice-set, .statement, .answer { padding: 17px; } .exercise-grid { grid-template-columns: repeat(10, minmax(0,1fr)); } }
 @media (max-width: 450px) { .exercise-grid { grid-template-columns: repeat(5, minmax(0,1fr)); } }
+
+.quick-prompt > div { font-size: 1.125rem; }
+.quick-choices button:disabled { opacity: 1; }

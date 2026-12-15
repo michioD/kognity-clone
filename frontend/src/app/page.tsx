@@ -161,7 +161,10 @@ export default function CourseDashboardPage() {
       <section className="welcome">
         <p><CalendarDays size={16} />{date?.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
         <h1>Good {greeting}<span>!</span></h1>
-        <Link href="/study" className="btn primary mt-4">Start Studying</Link>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Link href="/study" className="btn primary">Start Studying</Link>
+          <Link href="/study/quick" className="btn">Quick practice</Link>
+        </div>
         <div className="summary">
           <span><BookOpen /> <b>{initialLoad ? "–" : courses.length}</b> {courses.length === 1 ? "course" : "courses"}</span>
           <span><Layers /> <b>{initialLoad ? "–" : count}</b> {count === 1 ? "exercise" : "exercises"}</span>

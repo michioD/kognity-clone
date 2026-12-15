@@ -93,7 +93,10 @@ export default function StudyPage() {
   }
 
   return <div className="mx-auto max-w-3xl space-y-5">
-    <Link href="/" className="text-action">Today</Link>
+    <div className="flex justify-between gap-3">
+      <Link href="/" className="text-action">Today</Link>
+      <Link href="/study/quick" className="text-action">Quick practice</Link>
+    </div>
     <h1 className="section-title">Study</h1>
     {error && <p role="alert" className="notice error">{error}</p>}
     {loading ? <p role="status">Selecting an exercise…</p> : !exercise ? <div className="space-y-3">

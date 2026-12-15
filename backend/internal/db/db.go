@@ -260,6 +260,15 @@ CREATE TABLE IF NOT EXISTS study_exams (
     exam_date TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS quick_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id TEXT NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    choice INTEGER NOT NULL CHECK(choice BETWEEN 0 AND 3),
+    is_correct INTEGER NOT NULL CHECK(is_correct IN (0,1)),
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS study_assessments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,

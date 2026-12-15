@@ -73,9 +73,10 @@ type folderJob struct {
 	lastUpdate                                          time.Time
 }
 
-// Report at most ten intermediate states a second, even for thousands of tiny files.
+// Report at most ten intermediate states a second, even for thousands of tiny files,
+// while always flushing explicit analysis stage transitions.
 func (j *folderJob) progress(fraction float64, message string) {
-	if time.Since(j.lastUpdate) < 100*time.Millisecond {
+	if !strings.HasPrefix(message, "Analyzing ") && time.Since(j.lastUpdate) < 100*time.Millisecond {
 		return
 	}
 	j.lastUpdate = time.Now()

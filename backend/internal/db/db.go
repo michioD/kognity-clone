@@ -407,12 +407,36 @@ func OpenReadDB(dbPath string) (*sql.DB, error) {
 	return conn, nil
 }
 
+func ensureColumn(conn *sql.DB, table, column, colType string) error {
+	rows, err := conn.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil && name == column {
+			return nil
+		}
+	}
+	_, err = conn.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colType))
+	return err
+}
+
 func InitDB(dbPath string) (*sql.DB, error) {
 	conn, err := OpenDB(dbPath)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := conn.Exec(SchemaSQL); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// Migrate legacy Python-created tables (api_usage_ledger used exercise_id instead of problem_id)
+	if err := ensureColumn(conn, "api_usage_ledger", "problem_id", "INTEGER"); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}

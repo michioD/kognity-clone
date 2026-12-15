@@ -271,7 +271,7 @@ func (r *Router) candidateModels(primary, fallback string) []string {
 
 func attemptTimeoutFor(taskType, thinkingLevel string) time.Duration {
 	if taskType == "bank" {
-		return 45 * time.Second
+		return 75 * time.Second
 	}
 	if strings.EqualFold(thinkingLevel, "high") {
 		return 120 * time.Second
@@ -389,14 +389,16 @@ func (r *Router) logUsage(
 	courseID, problemID, attemptID *int,
 	latencyMs int,
 ) {
-	_, _ = conn.Exec(`
+	if _, err := conn.Exec(`
 		INSERT INTO api_usage_ledger (
 			task_type, model, tier, thinking_level, input_tokens, cached_input_tokens,
 			output_tokens, thinking_tokens, cost_usd, prefix_hash,
 			course_id, problem_id, attempt_id, latency_ms, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, taskType, model, tier, thinkingLevel, inTok, cachedTok, outTok, thinkTok, costUSD, prefixHash,
-		courseID, problemID, attemptID, latencyMs, db.UtcNowISO())
+		courseID, problemID, attemptID, latencyMs, db.UtcNowISO()); err != nil {
+		log.Printf("[llm] usage log error: %v", err)
+	}
 }
 
 func mimeFromExt(path string) string {
@@ -481,7 +483,7 @@ func extractGeminiText(g geminiResponse) string {
 }
 
 func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string) (string, int, int, int, int, error) {
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", model)
 
 	doReq := func(includeThinking bool) (*http.Response, []byte, error) {
 		body, _ := json.Marshal(buildGeminiPayload(prompt, imagePaths, thinkingLevel, maxOut, responseMime, includeThinking))
@@ -490,6 +492,7 @@ func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, i
 			return nil, nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", apiKey)
 		resp, err := r.httpClient.Do(req)
 		if err != nil {
 			return nil, nil, err
@@ -681,13 +684,14 @@ func (r *Router) StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateR
 	var usedModel string
 	var lastErr error
 	for _, candidate := range r.candidateModels(model, "") {
-		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s", candidate, cfg.GeminiAPIKey)
+		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse", candidate)
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			lastErr = err
 			break
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("x-goog-api-key", cfg.GeminiAPIKey)
 		rResp, err := r.httpClient.Do(httpReq)
 		if err != nil {
 			lastErr = err

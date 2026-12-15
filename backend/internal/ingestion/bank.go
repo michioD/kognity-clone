@@ -217,8 +217,8 @@ func scanBankWithProgress(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHe
 	}
 	defer os.RemoveAll(dir)
 	totalPages := max(pages, 1)
-	for start := 1; start <= totalPages; start += 4 {
-		end := min(start+3, totalPages)
+	for start := 1; start <= totalPages; start += 2 {
+		end := min(start+1, totalPages)
 		if onBatch != nil {
 			onBatch(start, end, totalPages)
 		}
@@ -254,7 +254,7 @@ func scanBankWithProgress(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHe
 		result, e := router.Generate(ctx, conn, llm.GenerateRequest{
 			TaskType:         "bank",
 			Slot:             "solution",
-			ThinkingLevel:    "medium",
+			ThinkingLevel:    "low",
 			CourseID:         &course,
 			StaticPrefix:     instruction,
 			VariablePrompt:   fmt.Sprintf("Selected topic %d. Outline:\n%s\nBank:\n%s\nPages %d-%d:\n%s", target, outline, bank, start, end, content),
@@ -269,7 +269,14 @@ func scanBankWithProgress(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHe
 		var batch struct{ Questions []Candidate }
 		raw, _ := json.Marshal(result.ParsedJSON)
 		if json.Unmarshal(raw, &batch) != nil || batch.Questions == nil {
-			return count, fmt.Errorf("invalid exercise analysis JSON")
+			// Tolerate models that return a top-level JSON array instead of {"questions":[...]}
+			trimmed := strings.TrimSpace(result.Text)
+			var arr []Candidate
+			if strings.HasPrefix(trimmed, "[") && json.Unmarshal([]byte(trimmed), &arr) == nil {
+				batch.Questions = arr
+			} else {
+				return count, fmt.Errorf("invalid exercise analysis JSON")
+			}
 		}
 		for _, q := range batch.Questions {
 			q.Crop = ""

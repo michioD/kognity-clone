@@ -10,11 +10,11 @@ import re
 import sys
 from pathlib import Path
 
-ANCHOR_RE = re.compile(
-    r"^\s*(?:Exercise|Problem|Task|Question|Uppgift)\s+\d+(?:\.\d+)?\b"
-    r"|(?:\(\s*\d+(?:\.\d+)?\s*(?:p|pts?|points?|poäng)\s*\)|\b\d+(?:\.\d+)?\s*(?:p|pts?|points?|poäng)\b\s*$)",
-    re.IGNORECASE,
-)
+LABELLED_EXERCISE = re.compile(r"^\s*(?:Exercise|Problem|Task|Question|Uppgift)\s+\d+(?:\.\d+)?\b", re.I)
+NUMBERED_EXAM_QUESTION = re.compile(r"^\s*[1-9]\d?\.\s+\S")
+SCORED_QUESTION = re.compile(r"^\s*[1-9]\d?\.\s*\(\s*\d+(?:\.\d+)?\s*(?:p|pts?|points?|poäng)\s*\)", re.I)
+EXAM_HEADING = re.compile(r"\b(?:quiz|exam|tentamen)\s*(?:\d+)?\s*$", re.I)
+SOLUTION_RE = re.compile(r"^\s*(?:solutions?|answers?|rubri[ck]s?|facit|lösning(?:ar)?)(?:\s|[:.]|$)", re.I)
 
 
 def _norm_match(s: str) -> str:
@@ -262,35 +262,34 @@ def cmd_crop_auto(req: dict) -> dict:
     doc = fitz.open(str(pdf_path))
     crops = []
     try:
-        margin_x, margin_y = 18.0, 10.0
+        exam_seen = False
         for page_idx in range(len(doc)):
             if len(crops) >= max_crops:
                 break
             page = doc[page_idx]
             page_rect = page.rect
-            text_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
             anchors = []
-            for block in text_dict.get("blocks", []):
-                if block.get("type") != 0:
-                    continue
-                lines = block.get("lines", [])
-                if not lines:
-                    continue
-                first_line = "".join(s.get("text", "") for s in lines[0].get("spans", [])).strip()
-                if first_line and ANCHOR_RE.search(first_line):
-                    y0 = float(block["bbox"][1])
-                    if not anchors or abs(y0 - anchors[-1][0]) > 14.0:
-                        anchors.append((y0, first_line[:100]))
-            if not anchors:
-                continue
-            anchors.sort(key=lambda item: item[0])
-
+            lines = _extract_page_lines(page)
+            exam_seen = exam_seen or any(EXAM_HEADING.search(line) for _, line, _ in lines[:6])
+            # shortcut: numbered exams with inline worked solutions need semantic extraction.
+            has_solutions = any(SOLUTION_RE.match(line) for _, line, _ in lines)
+            for rect, line, _ in lines:
+                numbered = SCORED_QUESTION.match(line) or (
+                    exam_seen and rect.y0 < page_rect.height / 3 and NUMBERED_EXAM_QUESTION.match(line)
+                )
+                if SOLUTION_RE.match(line):
+                    anchors.append((rect.y0, None))
+                elif LABELLED_EXERCISE.match(line) or numbered and not has_solutions:
+                    if not anchors or abs(rect.y0 - anchors[-1][0]) > 8.0:
+                        anchors.append((rect.y0, line[:100]))
             for idx, (y_start, heading) in enumerate(anchors):
                 if len(crops) >= max_crops:
                     break
-                y_end = anchors[idx + 1][0] + 4.0 if idx + 1 < len(anchors) else page_rect.y1 - 8.0
-                clip_y0 = max(page_rect.y0 + 4.0, y_start - 18.0)
-                clip_y1 = min(page_rect.y1 - 4.0, max(clip_y0 + 56.0, y_end + 12.0))
+                if heading is None:
+                    continue
+                y_end = anchors[idx + 1][0] if idx + 1 < len(anchors) else page_rect.y1 - 8.0
+                clip_y0 = max(page_rect.y0, y_start - 1.0)
+                clip_y1 = y_end - 1.0
                 clip = fitz.Rect(
                     max(page_rect.x0 + 4.0, page_rect.x0 + page_rect.width * 0.02),
                     clip_y0,

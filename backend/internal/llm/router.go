@@ -30,13 +30,13 @@ import (
 const HardMaxOutputTokens = 16384
 
 var ModelPricingPerM = map[string][2]float64{
-	"gemini-3.8-flash":       {0.15, 0.60},
-	"gemini-3-flash-preview": {0.15, 0.60},
-	"gemini-3.1-flash-lite":  {0.075, 0.30},
-	"gemini-4-hydrogen":      {0.30, 1.80},
-	"gemini-4-neon":          {1.25, 10.00},
-	"gemini-2.5-flash":       {0.15, 0.60},
-	"gemini-2.5-pro":         {1.25, 10.00},
+	"gemini-3.8-flash":       {1.50, 7.50},
+	"gemini-3-flash-preview": {1.50, 7.50},
+	"gemini-3.1-flash-lite":  {0.25, 1.50},
+	"gemini-4-hydrogen":      {1.50, 7.50},
+	"gemini-4-neon":          {3.00, 15.00},
+	"gemini-2.5-flash":       {1.50, 7.50},
+	"gemini-2.5-pro":         {2.50, 15.00},
 	"glm-ocr":                {0.0, 0.0},
 }
 
@@ -118,7 +118,7 @@ func EstimateCostUSD(model string, inputTok, cachedTok, outTok, thinkTok int, ti
 	if tier == "local" {
 		return 0.0
 	}
-	rates, ok := ModelPricingPerM[model]
+	rates, ok := GeminiModelRates(model)
 	if !ok {
 		rates = [2]float64{0.30, 1.80}
 	}
@@ -377,6 +377,12 @@ func resolveSlot(cfg RuntimeSettings, slot, thinkingOverride, tierOverride strin
 		return b
 	}
 	switch slot {
+	case "bank":
+		if cfg.GeminiAPIKey == "" {
+			return cfg.SolutionModel, "", pick(thinkingOverride, "low"), "standard"
+		}
+		model := strings.TrimSpace(os.Getenv("GEMINI_BANK_MODEL"))
+		return pick(model, "gemini-3.1-flash-lite"), cfg.ScorerModel, pick(thinkingOverride, "low"), "standard"
 	case "solution":
 		return cfg.SolutionModel, "", pick(thinkingOverride, pick(cfg.SolutionThinkingLevel, "medium")), pick(tierOverride, "standard")
 	case "socratic_hint":
@@ -572,15 +578,6 @@ func readGeminiSSE(body io.Reader, onDelta func(string) error) (string, int, int
 	return fullText.String(), inTok, cachedTok, outTok, thinkTok, nil
 }
 
-func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, imagePaths []string, thinkingLevel string, maxOut int, responseMime string) (string, int, int, int, int, error) {
-	resp, err := r.openGeminiSSE(ctx, apiKey, model, prompt, imagePaths, thinkingLevel, maxOut, responseMime)
-	if err != nil {
-		return "", 0, 0, 0, 0, err
-	}
-	defer resp.Body.Close()
-	return readGeminiSSE(resp.Body, nil)
-}
-
 func (r *Router) callOpenAICompat(ctx context.Context, baseURL, apiKey, model, prompt string, imagePaths []string, maxOut int) (string, int, int, error) {
 	parts := []map[string]any{{"type": "text", "text": prompt}}
 	for _, p := range imagePaths {
@@ -642,155 +639,78 @@ func (r *Router) Generate(ctx context.Context, conn *sql.DB, req GenerateRequest
 		maxOut = 8192
 	}
 	maxOut = min(maxOut, min(cfg.MaxOutputTokens, HardMaxOutputTokens))
-	primaryModel, fallbackModel, effThinking, effTier := resolveSlot(cfg, req.Slot, req.ThinkingLevel, req.Tier)
+	primaryModel, fallbackModel, effThinking, _ := resolveSlot(cfg, req.Slot, req.ThinkingLevel, req.Tier)
 	fullPrompt := req.StaticPrefix + "\n\n=== CURRENT TASK ===\n" + req.VariablePrompt
 
-	t0 := time.Now()
-	usedModel := primaryModel
-	var textOut string
-	var inTok, cachedTok, outTok, thinkTok int
-
 	if cfg.GeminiAPIKey != "" {
-		candidates := r.candidateModels(primaryModel, fallbackModel)
-		perAttempt := attemptTimeoutFor(req.TaskType, effThinking)
-		var lastErr error
-		for _, candidate := range candidates {
-			if ctx.Err() != nil {
-				lastErr = ctx.Err()
-				break
-			}
-			attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
-			textOut, inTok, cachedTok, outTok, thinkTok, lastErr = r.callGemini(
-				attemptCtx, cfg.GeminiAPIKey, candidate, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType,
-			)
-			cancel()
-			if lastErr == nil {
-				usedModel = candidate
-				break
-			}
-			if cd := cooldownForErr(lastErr); cd > 0 {
-				log.Printf("[llm] model %s failed (%v); cooling down %v and failing over", candidate, lastErr, cd)
-				r.markCooldown(candidate, cd)
-			} else {
-				log.Printf("[llm] model %s failed (%v)", candidate, lastErr)
-			}
-			// Don't fail over on invalid API key (401/403)
-			var he *geminiHTTPError
-			if errors.As(lastErr, &he) && (he.StatusCode == http.StatusUnauthorized || he.StatusCode == http.StatusForbidden) {
-				break
-			}
-		}
-		if lastErr != nil {
-			return CallResult{}, fmt.Errorf("Gemini call failed (%s): %w", primaryModel, lastErr)
-		}
-	} else if cfg.OpenAICompatBaseURL != "" {
-		effTier = "local"
-		var err error
-		textOut, inTok, outTok, err = r.callOpenAICompat(
-			ctx, cfg.OpenAICompatBaseURL, cfg.OpenAICompatAPIKey, primaryModel, fullPrompt, req.ImagePaths, maxOut,
-		)
+		result, err := r.generateGemini(ctx, conn, cfg, req, primaryModel, fallbackModel, effThinking, fullPrompt, maxOut, nil)
 		if err != nil {
 			return CallResult{}, err
 		}
-	} else {
+		if req.ResponseMimeType == "application/json" {
+			result.ParsedJSON = ParseJSONResponse(result.Text)
+		}
+		return result, nil
+	}
+	if cfg.OpenAICompatBaseURL == "" {
 		return CallResult{}, fmt.Errorf("No GEMINI_API_KEY (or OPENAI_COMPAT_BASE_URL) configured. Add your key in .env or Settings.")
 	}
-
-	latencyMs := int(time.Since(t0).Milliseconds())
-	costUSD := EstimateCostUSD(usedModel, inTok, cachedTok, outTok, thinkTok, effTier)
-	r.logUsage(conn, req.TaskType, usedModel, effTier, effThinking, inTok, cachedTok, outTok, thinkTok,
-		costUSD, req.PrefixHash, req.CourseID, req.ProblemID, req.AttemptID, latencyMs)
-
-	var parsed map[string]any
-	if req.ResponseMimeType == "application/json" {
-		parsed = ParseJSONResponse(textOut)
+	t0 := time.Now()
+	text, inTok, outTok, err := r.callOpenAICompat(ctx, cfg.OpenAICompatBaseURL, cfg.OpenAICompatAPIKey, primaryModel, fullPrompt, req.ImagePaths, maxOut)
+	if err != nil {
+		return CallResult{}, err
 	}
-	return CallResult{
-		Text:              textOut,
-		ParsedJSON:        parsed,
-		Model:             usedModel,
-		Tier:              effTier,
-		ThinkingLevel:     effThinking,
-		InputTokens:       inTok,
-		CachedInputTokens: cachedTok,
-		OutputTokens:      outTok,
-		ThinkingTokens:    thinkTok,
-		CostUSD:           costUSD,
-		PrefixHash:        req.PrefixHash,
-		LatencyMs:         latencyMs,
-	}, nil
+	latency := int(time.Since(t0).Milliseconds())
+	r.logUsage(conn, req.TaskType, primaryModel, "local", effThinking, inTok, 0, outTok, 0, 0,
+		req.PrefixHash, req.CourseID, req.ProblemID, req.AttemptID, latency)
+	return CallResult{Text: text, ParsedJSON: ParseJSONResponse(text), Model: primaryModel, Tier: "local",
+		ThinkingLevel: effThinking, InputTokens: inTok, OutputTokens: outTok, PrefixHash: req.PrefixHash, LatencyMs: latency}, nil
+}
+
+func (r *Router) generateGemini(ctx context.Context, conn *sql.DB, cfg RuntimeSettings, req GenerateRequest,
+	primary, fallback, thinking, prompt string, maxOut int, onDelta func(string) error,
+) (CallResult, error) {
+	var lastErr error
+	for _, model := range r.candidateModels(primary, fallback) {
+		if ctx.Err() != nil {
+			return CallResult{}, ctx.Err()
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeoutFor(req.TaskType, thinking))
+		result, started, err := r.runGemini(attemptCtx, conn, cfg, req, model, thinking, prompt, maxOut, onDelta)
+		cancel()
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+		if cd := cooldownForErr(err); cd > 0 {
+			r.markCooldown(model, cd)
+		}
+		var he *geminiHTTPError
+		if (started && onDelta != nil) || (errors.As(err, &he) && (he.StatusCode == 401 || he.StatusCode == 403)) {
+			break
+		}
+	}
+	return CallResult{}, fmt.Errorf("Gemini request failed for %s: %w", primary, lastErr)
 }
 
 func (r *Router) StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateRequest, onEvent func(StreamEvent) error) error {
 	cfg := r.GetRuntimeSettings(conn)
+	if cfg.GeminiAPIKey == "" {
+		return fmt.Errorf("No GEMINI_API_KEY configured for streaming.")
+	}
 	maxOut := req.MaxOutputTokens
 	if maxOut <= 0 {
 		maxOut = 4096
 	}
 	maxOut = min(maxOut, min(cfg.MaxOutputTokens, HardMaxOutputTokens))
-	model, _, effThinking, effTier := resolveSlot(cfg, req.Slot, req.ThinkingLevel, "standard")
-	fullPrompt := req.StaticPrefix + "\n\n=== CURRENT TASK ===\n" + req.VariablePrompt
-
-	if cfg.GeminiAPIKey == "" {
-		return fmt.Errorf("No GEMINI_API_KEY configured for streaming.")
-	}
-
-	t0 := time.Now()
-	perAttempt := attemptTimeoutFor(req.TaskType, effThinking)
-	var resp *http.Response
-	var usedModel string
-	var lastErr error
-	var cancelAttempt context.CancelFunc = func() {}
-	for _, candidate := range r.candidateModels(model, "") {
-		if ctx.Err() != nil {
-			lastErr = ctx.Err()
-			break
-		}
-		cancelAttempt()
-		attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
-		cancelAttempt = cancel
-		rResp, err := r.openGeminiSSE(attemptCtx, cfg.GeminiAPIKey, candidate, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType)
-		if err != nil {
-			lastErr = err
-			if cd := cooldownForErr(err); cd > 0 {
-				r.markCooldown(candidate, cd)
-			}
-			var he *geminiHTTPError
-			if errors.As(err, &he) && (he.StatusCode == http.StatusUnauthorized || he.StatusCode == http.StatusForbidden) {
-				break
-			}
-			continue
-		}
-		resp = rResp
-		usedModel = candidate
-		lastErr = nil
-		break
-	}
-	defer cancelAttempt()
-	if lastErr != nil || resp == nil {
-		return fmt.Errorf("gemini stream failed (%s): %w", model, lastErr)
-	}
-	model = usedModel
-	defer resp.Body.Close()
-
-	fullText, inTok, cachedTok, outTok, thinkTok, err := readGeminiSSE(resp.Body, func(delta string) error {
-		return onEvent(StreamEvent{Event: "delta", Text: delta})
-	})
+	model, fallback, thinking, _ := resolveSlot(cfg, req.Slot, req.ThinkingLevel, "standard")
+	result, err := r.generateGemini(ctx, conn, cfg, req, model, fallback, thinking,
+		req.StaticPrefix+"\n\n=== CURRENT TASK ===\n"+req.VariablePrompt, maxOut, func(delta string) error {
+			return onEvent(StreamEvent{Event: "delta", Text: delta})
+		})
 	if err != nil {
 		return err
 	}
-
-	latencyMs := int(time.Since(t0).Milliseconds())
-	costUSD := EstimateCostUSD(model, inTok, cachedTok, outTok, thinkTok, effTier)
-	r.logUsage(conn, req.TaskType, model, effTier, effThinking, inTok, cachedTok, outTok, thinkTok,
-		costUSD, req.PrefixHash, req.CourseID, req.ProblemID, req.AttemptID, latencyMs)
-
-	return onEvent(StreamEvent{
-		Event:         "done",
-		FullText:      fullText,
-		Model:         model,
-		ThinkingLevel: effThinking,
-		CostUSD:       costUSD,
-		LatencyMs:     latencyMs,
-	})
+	return onEvent(StreamEvent{Event: "done", FullText: result.Text, Model: result.Model,
+		ThinkingLevel: result.ThinkingLevel, CostUSD: result.CostUSD, LatencyMs: result.LatencyMs})
 }

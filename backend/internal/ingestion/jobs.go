@@ -60,17 +60,17 @@ type UploadFile struct {
 }
 
 type folderJob struct {
-	conn                                                *sql.DB
-	cfg                                                 *config.Settings
-	router                                              llm.Generator
-	pdf                                                 *workers.PDFHelper
-	course, topic                                       int
-	slug, id                                            string
-	local                                               bool
-	docs, media, exercises, skipped                     int
-	scannedOK, failedScans                              int
-	firstScanErr                                        string
-	lastUpdate                                          time.Time
+	conn                            *sql.DB
+	cfg                             *config.Settings
+	router                          llm.Generator
+	pdf                             *workers.PDFHelper
+	course, topic                   int
+	slug, id                        string
+	local                           bool
+	docs, media, exercises, skipped int
+	scannedOK, failedScans          int
+	firstScanErr                    string
+	lastUpdate                      time.Time
 }
 
 // Report at most ten intermediate states a second, even for thousands of tiny files,
@@ -85,7 +85,7 @@ func (j *folderJob) progress(fraction float64, message string) {
 
 func RunCourseUploadJob(conn *sql.DB, cfg *config.Settings, pdfHelper *workers.PDFHelper, jobID string, courseID int, courseSlug string, targetTopicID int, files []UploadFile, router llm.Generator) {
 	settings := router.GetRuntimeSettings(conn)
-	j := folderJob{conn: conn, cfg: cfg, pdf: pdfHelper, router: router, course: courseID, topic: targetTopicID, slug: courseSlug, id: jobID, local: settings.GeminiAPIKey == "" && settings.OpenAICompatBaseURL == ""}
+	j := folderJob{conn: conn, cfg: cfg, pdf: pdfHelper, router: router, course: courseID, topic: targetTopicID, slug: courseSlug, id: jobID, local: settings.OpenAICompatBaseURL == "" && (settings.GeminiAPIKey == "" || llm.MonthlyBudgetUSD() == 0)}
 	j.progress(.01, "Preparing materials…")
 	if err := j.index(files); err != nil {
 		msg := err.Error()
@@ -112,10 +112,11 @@ func RunCourseUploadJob(conn *sql.DB, cfg *config.Settings, pdfHelper *workers.P
 
 type prepared struct {
 	coursesync.Document
-	id    int64
-	scan  bool
-	crops []workers.ExtractedCrop
-	err   error
+	id      int64
+	scan    bool
+	crops   []workers.ExtractedCrop
+	cropErr error
+	err     error
 }
 
 // Bound the number of Python interpreters across simultaneous folder imports.
@@ -212,7 +213,9 @@ func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
 			return err
 		}
 	}
-	err := j.conn.QueryRow("SELECT id FROM course_documents WHERE course_id=? AND relative_path=? AND sha256=?", j.course, d.RelativePath, d.SHA256).Scan(&d.id)
+	err := j.conn.QueryRow(`SELECT id FROM course_documents WHERE course_id=? AND sha256=?
+		AND (relative_path=? OR NOT EXISTS(SELECT 1 FROM course_documents WHERE course_id=? AND relative_path=?))
+		ORDER BY (relative_path=?) DESC,id LIMIT 1`, j.course, d.SHA256, d.RelativePath, j.course, d.RelativePath, d.RelativePath).Scan(&d.id)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
@@ -224,7 +227,7 @@ func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
 		d.Extract(pdf)
 	}
 	if j.local {
-		if j.topic == 0 || ext != ".pdf" {
+		if ext != ".pdf" {
 			return nil
 		}
 		var done int
@@ -232,9 +235,10 @@ func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
 			return nil
 		}
 		// A changed file at the same path must not reuse stale screenshots.
-		d.crops, err = pdf.ExtractCrops(d.Path, j.slug, d.RelativePath+":"+d.SHA256, j.cfg.ResolvedCropsDir(), 1000)
+		d.crops, err = pdf.ExtractCrops(d.Path, j.slug, d.SHA256, j.cfg.ResolvedCropsDir(), 1000)
 		if err != nil {
-			return err
+			// Store the searchable document even if the PDF worker cannot crop it.
+			d.cropErr = err
 		}
 	}
 	d.scan = true
@@ -262,9 +266,22 @@ func (j *folderJob) commit(d *prepared, pdf *workers.PDFHelper, fileIdx, totalFi
 		return nil
 	}
 	base := filepath.Base(d.Path)
-	n, err := scanBankWithProgress(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, j.local, d.crops, func(start, end, total int) {
-		j.progress(.05+.94*float64(fileIdx)/float64(max(totalFiles, 1)), fmt.Sprintf("Analyzing %d of %d · %s (p.%d-%d/%d)", fileIdx+1, totalFiles, base, start, end, total))
-	})
+	n, err := 0, d.cropErr
+	if err == nil {
+		n, err = scanBankWithProgress(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, j.local, d.crops, func(start, end, total int) {
+			j.progress(.05+.94*float64(fileIdx)/float64(max(totalFiles, 1)), fmt.Sprintf("Analyzing %d of %d · %s (p.%d-%d/%d)", fileIdx+1, totalFiles, base, start, end, total))
+		})
+	}
+	if err != nil && !j.local && strings.EqualFold(filepath.Ext(d.Path), ".pdf") {
+		crops, cropErr := pdf.ExtractCrops(d.Path, j.slug, d.SHA256, j.cfg.ResolvedCropsDir(), 1000)
+		if cropErr == nil {
+			localCount, localErr := scanBank(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, true, crops)
+			n += localCount
+			if localErr == nil && localCount > 0 {
+				err = fmt.Errorf("used local extraction after %w", err)
+			}
+		}
+	}
 	j.exercises += n
 	if err != nil {
 		log.Printf("[ingestion] scanBank failed for %s: %v", d.RelativePath, err)

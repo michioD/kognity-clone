@@ -113,7 +113,7 @@ function Analytics() {
   }
 
   const metrics = [
-    { icon: Coins, label: "API spend", value: "$" + usage?.total_cost_usd.toFixed(5), note: (usage?.total_calls || 0).toLocaleString() + " calls" },
+    { icon: Coins, label: "API budget remaining", value: usage ? `$${usage.monthly_remaining_usd.toFixed(2)}` : "–", note: usage ? `of $${usage.monthly_budget_usd.toFixed(2)} this month` : "UTC calendar month" },
     { icon: Zap, label: "Cache hit rate", value: Math.round((usage?.cache_hit_rate || 0) * 100) + "%", note: (usage?.total_cached_input_tokens || 0).toLocaleString() + " cached tokens" },
     { icon: BarChart3, label: "Estimated savings", value: "$" + usage?.estimated_savings_usd.toFixed(5), note: "Caching and batch discounts" },
     { icon: Activity, label: "Output tokens", value: ((usage?.total_output_tokens || 0) + (usage?.total_thinking_tokens || 0)).toLocaleString(), note: "Includes thinking tokens" },

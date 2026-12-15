@@ -157,6 +157,12 @@ func (s *Server) handleSocraticHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUsageSummary(w http.ResponseWriter, _ *http.Request) {
+	monthly, err := llm.MonthlyUsageUSD(s.readConn())
+	if err != nil {
+		writeError(w, 500, "Could not calculate monthly API expenditure")
+		return
+	}
+	budget := llm.MonthlyBudgetUSD()
 	rows, err := s.readConn().Query(`
 		SELECT id, task_type, model, tier, thinking_level, input_tokens, cached_input_tokens,
 		       output_tokens, thinking_tokens, cost_usd, latency_ms, created_at
@@ -188,7 +194,7 @@ func (s *Server) handleUsageSummary(w http.ResponseWriter, _ *http.Request) {
 		totalOut += outTok
 		totalThink += thinkTok
 
-		rates, ok := llm.ModelPricingPerM[model]
+		rates, ok := llm.GeminiModelRates(model)
 		if !ok {
 			rates = [2]float64{0.30, 1.80}
 		}
@@ -248,17 +254,20 @@ func (s *Server) handleUsageSummary(w http.ResponseWriter, _ *http.Request) {
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_cost_usd":            math.Round(totalCost*1e6) / 1e6,
-		"total_calls":               totalCalls,
-		"total_input_tokens":        totalIn,
-		"total_cached_input_tokens": totalCached,
-		"total_output_tokens":       totalOut,
-		"total_thinking_tokens":     totalThink,
-		"cache_hit_rate":            hitRate,
-		"estimated_savings_usd":     math.Round(estSavings*1e6) / 1e6,
-		"by_model":                  modelList,
-		"by_task":                   taskList,
-		"recent_calls":              recent,
+		"total_cost_usd":                     math.Round(totalCost*1e6) / 1e6,
+		"monthly_budget_usd":                 budget,
+		"monthly_estimated_and_reserved_usd": monthly,
+		"monthly_remaining_usd":              max(0, budget-monthly),
+		"total_calls":                        totalCalls,
+		"total_input_tokens":                 totalIn,
+		"total_cached_input_tokens":          totalCached,
+		"total_output_tokens":                totalOut,
+		"total_thinking_tokens":              totalThink,
+		"cache_hit_rate":                     hitRate,
+		"estimated_savings_usd":              math.Round(estSavings*1e6) / 1e6,
+		"by_model":                           modelList,
+		"by_task":                            taskList,
+		"recent_calls":                       recent,
 	})
 }
 

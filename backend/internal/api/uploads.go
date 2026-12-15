@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,8 +17,8 @@ import (
 	"time"
 
 	"kognity-backend/internal/coursesync"
-	"kognity-backend/internal/db"
 	"kognity-backend/internal/ingestion"
+	"kognity-backend/internal/models"
 )
 
 func (s *Server) handleUploadCourse(w http.ResponseWriter, r *http.Request) {
@@ -50,8 +51,6 @@ func (s *Server) finalizeCourseUpload(w http.ResponseWriter, upload *stagedUploa
 		writeError(w, 400, "Course required")
 		return
 	}
-	nowISO := db.UtcNowISO()
-
 	var courseID int
 	var courseSlug string
 
@@ -67,32 +66,16 @@ func (s *Server) finalizeCourseUpload(w http.ResponseWriter, upload *stagedUploa
 		}
 		courseID = cid
 	} else {
-		code := strings.TrimSpace(fields["course_code"])
-		if code == "" {
-			code = "CUSTOM"
-		}
-		title := strings.TrimSpace(fields["course_title"])
-		if title == "" {
-			title = code + " Course"
-		}
-		slug := slugify(code)
-		if code == "" {
-			slug = slugify(title)
-		}
-		var ex int
-		if s.DB.QueryRow("SELECT id FROM courses WHERE slug = ?", slug).Scan(&ex) == nil {
-			slug = fmt.Sprintf("%s-%d", slug, len(title)*131%10000)
-		}
-		res, err := s.DB.Exec("INSERT INTO courses (slug, code, title, description, source_folder, notation_sheet, created_at, updated_at) VALUES (?, ?, ?, '', '', '', ?, ?)",
-			slug, strings.ToUpper(code), title, nowISO, nowISO)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+		var err error
+		courseID, courseSlug, err = s.createCourse(models.CourseCreateRequest{Code: fields["course_code"], Title: fields["course_title"]})
+		if errors.Is(err, errCourseTitleRequired) {
+			writeError(w, http.StatusBadRequest, "Course name is required")
 			return
 		}
-		cid64, _ := res.LastInsertId()
-		courseID = int(cid64)
-		courseSlug = slug
-
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Could not create course")
+			return
+		}
 	}
 
 	topicID := 0

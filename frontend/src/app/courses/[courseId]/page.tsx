@@ -248,12 +248,12 @@ export default function CourseAccordionPage() {
   return (
     <div className="mx-auto max-w-[980px] space-y-6">
       <nav className="crumbs" aria-label="Breadcrumb">
-        <Link href="/">Courses</Link><ChevronRight size={15}/><span>{course.code}</span>
+        <Link href="/">Courses</Link><ChevronRight size={15}/><span>{course.code || course.title}</span>
       </nav>
       <section data-subject={subject(course)} className="panel course-banner">
         <CourseArt course={course} />
         <div className="min-w-0 flex-1">
-          <span className="code">{course.code}</span>
+          {course.code && <span className="code">{course.code}</span>}
           <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">{courseTitle(course)}</h1>
           <div className="metadata">
             <span><Layers />{course.problem_count} {course.problem_count === 1 ? "exercise" : "exercises"}</span>

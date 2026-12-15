@@ -79,7 +79,7 @@ export function CourseUploadModal({ open, onClose, existingCourseId = null, docu
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || progress === 1 && statusMsg || (existingCourseId ? !files.length : !code.trim() || !title.trim())) return;
+    if (busy || progress === 1 && statusMsg || (existingCourseId ? !files.length : !title.trim())) return;
     setBusy(true);
     setError(null);
     setProgress(0);
@@ -167,11 +167,11 @@ export function CourseUploadModal({ open, onClose, existingCourseId = null, docu
       <form onSubmit={handleSubmit} className="space-y-5 text-sm">
         {!complete && !existingCourseId && (
           <div className="grid gap-3">
-            <label className="field">Course code
-              <input required data-focus disabled={busy} value={code} onChange={e => setCode(e.target.value)} placeholder="e.g. DD2424" />
-            </label>
             <label className="field">Course name
-              <input required disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Deep Learning" />
+              <input required data-focus disabled={busy} value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Deep Learning" />
+            </label>
+            <label className="field">Course code (optional)
+              <input disabled={busy} value={code} onChange={e => setCode(e.target.value)} placeholder="e.g. DD2424" />
             </label>
           </div>
         )}
@@ -227,7 +227,7 @@ export function CourseUploadModal({ open, onClose, existingCourseId = null, docu
           ) : <>
           <button type="button" disabled={busy} onClick={dismiss} className="btn">Cancel</button>
           <button type="submit" className="btn primary"
-            disabled={busy || (existingCourseId ? !files.length : !code.trim() || !title.trim())}>
+            disabled={busy || (existingCourseId ? !files.length : !title.trim())}>
             {busy ? <Loader2 className="animate-spin" size={16} /> : files.length ? <Upload size={16} /> : <Plus size={16}/>}
             {existingCourseId ? "Upload materials" : files.length ? "Create and upload" : "Create course"}
           </button>

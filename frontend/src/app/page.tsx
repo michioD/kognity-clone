@@ -105,7 +105,7 @@ export default function CourseDashboardPage() {
       const updated = await apiFetch<CourseSummary>(`/api/courses/${renameTarget.id}`, {
         method: "PATCH",
         body: JSON.stringify({
-          code: renameCode.trim() || renameTarget.code,
+          code: renameCode.trim(),
           title: renameTitle.trim(),
           exam_date: examDate,
         }),
@@ -205,7 +205,7 @@ export default function CourseDashboardPage() {
               onContextMenu={e => handleRowContextMenu(e, course)}>
               <CourseArt course={course} />
               <div className="course-info">
-                <span className="code">{course.code}</span>
+                {course.code && <span className="code">{course.code}</span>}
                 <h3><Link href={`/courses/${course.id}`}>{courseTitle(course)}</Link></h3>
                 <div className="metadata">
                   <span><Layers />{course.problem_count} {course.problem_count === 1 ? "exercise" : "exercises"}</span>
@@ -213,7 +213,7 @@ export default function CourseDashboardPage() {
                 </div>
               </div>
               <StrengthBar masteryPct={course.mastery_pct} label="Mastery" />
-              <button className="icon-btn more" aria-label={`Manage ${course.code}`}
+              <button className="icon-btn more" aria-label={`Manage ${course.code || course.title}`}
                 aria-expanded={contextMenu?.course.id === course.id}
                 onClick={event => {
                   event.stopPropagation();
@@ -255,7 +255,7 @@ export default function CourseDashboardPage() {
       {renameTarget && (
         <Dialog title="Edit course" busy={actionBusy} onClose={closeDialog}>
           <form onSubmit={handleRenameSubmit} className="space-y-4">
-            <label className="field">Course code<input value={renameCode} onChange={e => setRenameCode(e.target.value)} /></label>
+            <label className="field">Course code (optional)<input value={renameCode} onChange={e => setRenameCode(e.target.value)} /></label>
             <label className="field">Course name<input required data-focus value={renameTitle} onChange={e => setRenameTitle(e.target.value)} /></label>
             <label className="field">Next exam <input type="date" value={examDate} onChange={e => setExamDate(e.target.value)} /></label>
             {actionError && <p role="alert" className="notice error">{actionError}</p>}
@@ -269,7 +269,7 @@ export default function CourseDashboardPage() {
 
       {deleteTarget && (
         <Dialog title="Delete course?" busy={actionBusy} onClose={closeDialog}>
-          <p>Deleting <strong>{deleteTarget.code} — {deleteTarget.title}</strong> will also remove its topics, exercises, attempts, and documents. This cannot be undone.</p>
+          <p>Deleting <strong>{deleteTarget.code ? `${deleteTarget.code} — ` : ""}{deleteTarget.title}</strong> will also remove its topics, exercises, attempts, and documents. This cannot be undone.</p>
           {actionError && <p role="alert" className="notice error">{actionError}</p>}
           <div className="mt-6 flex justify-end gap-2">
             <button className="btn" data-focus disabled={actionBusy} onClick={closeDialog}>Cancel</button>

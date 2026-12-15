@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -55,28 +56,48 @@ func (s *Server) handleListCourses(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, courses)
 }
 
+var errCourseTitleRequired = errors.New("course name is required")
+
+func (s *Server) createCourse(req models.CourseCreateRequest) (id int, slug string, err error) {
+	code, title := strings.TrimSpace(req.Code), strings.TrimSpace(req.Title)
+	if title == "" {
+		if code == "" {
+			return 0, "", errCourseTitleRequired
+		}
+		title = code + " Course"
+	}
+	base := slugify(title)
+	if code != "" {
+		base = slugify(code)
+	}
+	now := db.UtcNowISO()
+	slug = base
+	for suffix := 2; ; suffix++ {
+		err = s.DB.QueryRow(`INSERT INTO courses (slug, code, title, description, source_folder, notation_sheet, created_at, updated_at)
+			VALUES (?, ?, ?, ?, '', ?, ?, ?) ON CONFLICT(slug) DO NOTHING RETURNING id`,
+			slug, strings.ToUpper(code), title, req.Description, req.NotationSheet, now, now).Scan(&id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, slug, err
+		}
+		slug = fmt.Sprintf("%s-%d", base, suffix)
+	}
+}
+
 func (s *Server) handleCreateCourse(w http.ResponseWriter, r *http.Request) {
 	var req models.CourseCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
-	slug := slugify(req.Code)
-	var existing int
-	if s.DB.QueryRow("SELECT id FROM courses WHERE slug = ?", slug).Scan(&existing) == nil {
-		slug = fmt.Sprintf("%s-%d", slug, len(req.Title)*131%10000)
-	}
-	nowISO := db.UtcNowISO()
-	res, err := s.DB.Exec(`
-		INSERT INTO courses (slug, code, title, description, source_folder, notation_sheet, created_at, updated_at)
-		VALUES (?, ?, ?, ?, '', ?, ?, ?)
-	`, slug, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Title), req.Description, req.NotationSheet, nowISO, nowISO)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	courseID, _, err := s.createCourse(req)
+	if errors.Is(err, errCourseTitleRequired) {
+		writeError(w, http.StatusBadRequest, "Course name is required")
 		return
 	}
-	cid64, _ := res.LastInsertId()
-	courseID := int(cid64)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not create course")
+		return
+	}
 
 	_ = mastery.RecomputeCourseRollups(s.DB, courseID, 0.0)
 
@@ -388,7 +409,7 @@ func (s *Server) handleUpdateCourse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newCode := curCode
-	if req.Code != nil && strings.TrimSpace(*req.Code) != "" {
+	if req.Code != nil {
 		newCode = strings.ToUpper(strings.TrimSpace(*req.Code))
 	}
 	newTitle := curTitle

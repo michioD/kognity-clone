@@ -344,3 +344,23 @@ func TestStreamingGradingEndpointHTTP(t *testing.T) {
 		t.Fatalf("expected SSE stage + done event with is_correct:true, got: %s", body)
 	}
 }
+
+func TestCreateCoursesWithoutCodes(t *testing.T) {
+	root := t.TempDir()
+	conn, err := db.InitDB(filepath.Join(root, "courses.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	h := NewServer(conn, &config.Settings{RootDir: root, DataDir: root}, nil, nil, nil).Handler()
+	for _, slug := range []string{"real-analysis", "real-analysis-2", "real-analysis-3"} {
+		w := doReq(h, "POST", "/api/courses", map[string]string{"title": "Real Analysis"})
+		var course models.CourseSummary
+		if err := json.Unmarshal(w.Body.Bytes(), &course); err != nil || w.Code != 200 || course.Code != "" || course.Slug != slug {
+			t.Fatalf("course: %s (%v), expected %s", w.Body, err, slug)
+		}
+	}
+	if w := doReq(h, "POST", "/api/courses", map[string]string{"title": " "}); w.Code != 400 {
+		t.Fatalf("blank course accepted: %s", w.Body)
+	}
+}

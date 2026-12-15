@@ -24,7 +24,7 @@ import {
   ProblemListItem,
 } from "@/lib/api";
 import { useAppContext } from "@/lib/AppContext";
-import { TypstSheet } from "@/components/TypstSheet";
+import { exerciseTitle, TypstSheet } from "@/components/TypstSheet";
 import { MathRenderer } from "@/components/MathRenderer";
 import { ReadingSidebar } from "@/components/ReadingSidebar";
 import { HintStepper } from "@/components/HintStepper";
@@ -450,7 +450,7 @@ export default function PracticeArenaPage() {
       <nav className="crumbs" aria-label="Breadcrumb">
         <Link href="/" className="max-sm:hidden">Courses</Link>
         <ChevronRight className="max-sm:hidden" size={15}/>
-        <Link href={`/courses/${courseId}`}>{problem.course_code}</Link>
+        <Link href={`/courses/${courseId}`}>{problem.course_code || problem.course_title}</Link>
         <ChevronRight size={15}/>
         <span>{problem.subtopic_title || problem.topic_title || "Practice"}</span>
       </nav>
@@ -506,11 +506,11 @@ export default function PracticeArenaPage() {
                 {isPaused ? <Pause size={15}/> : <Clock size={15}/>}{formatMmSs(activeSeconds)}
               </span>
             </div>
-            <h1 className="mt-4 mb-3 text-[23px] font-semibold tracking-tight">{problem.title}</h1>
+            <h1 className="mt-4 mb-3 text-[23px] font-semibold tracking-tight">{exerciseTitle(problem.title)}</h1>
             {problem.review_mode === "setup_only" && <p className="notice">For this review, submit only the setup or first equations.</p>}
             {problem.ocr_status === "pending" && <p className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin"/>Transcribing exercise…</p>}
             {problem.active_variant_index ? <MathRenderer content={problem.problem_markdown}/> :
-              <TypstSheet key={problem.id} original={problem.crop_image_url} endpoint={`/api/problems/${problem.id}/typst`} label="exercise Typst"
+              <TypstSheet key={problem.id} original={problem.crop_image_url} endpoint={`/api/problems/${problem.id}/typst`} label={exerciseTitle(problem.title)}
                 onEmpty={<MathRenderer content={problem.problem_markdown} />} />}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-4">
               {problem.subtopic_id && <button type="button" className="text-action" aria-expanded={referenceOpen} onClick={() => setReferenceOpen(!referenceOpen)}>

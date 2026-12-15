@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { MathRenderer } from "@/components/MathRenderer";
-import { TypstSheet } from "@/components/TypstSheet";
+import { exerciseTitle, TypstSheet } from "@/components/TypstSheet";
 import { apiFetch } from "@/lib/api";
 
 type Progress = { strength: number; mastery: number; assessed: number; exercises: number };
@@ -16,9 +16,6 @@ type Exercise = {
   title: string;
   statement: string;
   crop: string;
-  source: string;
-  document_id: number;
-  page: number;
   reason: string;
   topic_progress: Progress;
   subtopic_progress: Progress;
@@ -104,21 +101,19 @@ export default function StudyPage() {
       <button className="btn" onClick={() => void load()}>Check again</button>
       <Link href="/" className="btn">Course library</Link>
     </div> : <>
-      <section className="panel space-y-3">
+      <section className="panel statement space-y-3">
         <p className="text-sm text-[var(--muted)]">{exercise.course} · {exercise.reason}</p>
-        <h2 className="text-xl font-semibold">{exercise.title}</h2>
-        <TypstSheet key={exercise.id} endpoint={`/api/problems/${exercise.id}/typst`} label={exercise.title}
+        <h2 className="text-xl font-semibold">{exerciseTitle(exercise.title)}</h2>
+        <TypstSheet key={exercise.id} endpoint={`/api/problems/${exercise.id}/typst`} label={exerciseTitle(exercise.title)}
           original={exercise.crop ? `/api/uploads/${exercise.crop}` : undefined}
           onEmpty={exercise.statement ? <MathRenderer content={exercise.statement} /> : undefined} />
-        {exercise.source && <p className="text-sm">
-          {exercise.document_id && exercise.page ? <a target="_blank" rel="noreferrer" className="text-action" href={`/api/materials/${exercise.document_id}/media#page=${exercise.page}`}>{exercise.source}, page {exercise.page}</a> : exercise.source}
-        </p>}
+
       </section>
-      {saved ? <section className="panel space-y-3">
+      {saved ? <section className="panel answer space-y-3">
         <p role="status">Self-assessment saved.</p>
         {saved.reference && <details><summary>Reference solution</summary><MathRenderer content={saved.reference} /></details>}
         <button className="btn primary" onClick={() => void load(exercise.id)}>Next exercise</button>
-      </section> : <section className="panel space-y-3">
+      </section> : <section className="panel answer space-y-3">
         <h2 className="font-semibold">Self-assessment</h2>
         <label className="field">Your work or notes (optional)<textarea rows={4} value={work} onChange={e => setWork(e.target.value)} /></label>
         <form className="space-y-3" onSubmit={e => { e.preventDefault(); void save(); }}>

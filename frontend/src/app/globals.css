@@ -319,6 +319,7 @@ html:has(dialog[open]) { overflow: hidden; }
 }
 
 .practice { display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(190px, 235px); gap: 20px; align-items: start; }
+.practice:not(:has(.practice-set)) { grid-template-columns: minmax(0, 1fr) minmax(190px, 235px); }
 .practice-set, .statement, .answer { padding: 22px; }
 .practice-set { position: sticky; top: 90px; }
 .exercise-grid { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 7px; }
@@ -333,6 +334,6 @@ html:has(dialog[open]) { overflow: hidden; }
 .text-action:hover { text-decoration: underline; }
 .answer .switcher { width: auto; }
 .answer .switcher button { display: flex; align-items: center; justify-content: center; gap: 5px; width: auto; padding: 0 10px; font-size: 13px; }
-@media (max-width: 1000px) { .practice { grid-template-columns: 220px minmax(0,1fr); } .practice > aside:last-child { grid-column: 2; } }
+@media (max-width: 1000px) { .practice { grid-template-columns: 220px minmax(0,1fr); } .practice > aside:last-child { grid-column: 2; } .practice:not(:has(.practice-set)) { grid-template-columns: minmax(0, 1fr); } .practice:not(:has(.practice-set)) > aside:last-child { grid-column: auto; } }
 @media (max-width: 700px) { .practice { display: flex; flex-direction: column; } .practice > * { width: 100%; } .practice-set { position: static; } .practice-set, .statement, .answer { padding: 17px; } .exercise-grid { grid-template-columns: repeat(10, minmax(0,1fr)); } }
 @media (max-width: 450px) { .exercise-grid { grid-template-columns: repeat(5, minmax(0,1fr)); } }

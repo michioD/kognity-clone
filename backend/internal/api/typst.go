@@ -1,9 +1,11 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -13,6 +15,12 @@ import (
 type typstPayload struct {
 	Source string `json:"source"`
 	Theme  string `json:"theme,omitempty"`
+}
+
+type exercisePDF struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	Page int    `json:"page"`
 }
 
 func (s *Server) typstRenderer() *typstengine.Renderer {
@@ -28,12 +36,12 @@ func (s *Server) handleProblemTypst(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Invalid problem")
 		return
 	}
-	var exists int
-	if s.readConn().QueryRow("SELECT 1 FROM problems WHERE id=?", id).Scan(&exists) != nil {
-		writeError(w, 404, "Problem not found")
-		return
-	}
 	if r.Method == "PUT" {
+		var exists int
+		if s.readConn().QueryRow("SELECT 1 FROM problems WHERE id=?", id).Scan(&exists) != nil {
+			writeError(w, 404, "Problem not found")
+			return
+		}
 		var p typstPayload
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&p) != nil {
 			writeError(w, 400, "Invalid source")
@@ -46,9 +54,37 @@ func (s *Server) handleProblemTypst(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, typstPayload{Source: p.Source})
 		return
 	}
-	var source string
-	_ = s.readConn().QueryRow("SELECT source FROM problem_typst WHERE problem_id=?", id).Scan(&source)
-	writeJSON(w, 200, typstPayload{Source: source})
+	var source, raw, markdown string
+	var pdf exercisePDF
+	err = s.readConn().QueryRow(`SELECT coalesce(t.source,''),p.raw_extracted_text,p.problem_markdown,
+		coalesce(d.id,0),coalesce(d.relative_path,''),coalesce(p.source_page,0)
+		FROM problems p LEFT JOIN problem_typst t ON t.problem_id=p.id
+		LEFT JOIN course_documents d ON d.id=p.source_doc_id AND d.file_type='pdf' WHERE p.id=?`, id).
+		Scan(&source, &raw, &markdown, &pdf.ID, &pdf.Name, &pdf.Page)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, 404, "Problem not found")
+		return
+	}
+	if err != nil {
+		writeError(w, 500, "Could not load the exercise statement")
+		return
+	}
+	// Older imports wrapped their extracted text in a Typst raw block.
+	if text, open := strings.CutPrefix(source, "```\n"); open {
+		if text, closed := strings.CutSuffix(text, "\n```"); closed &&
+			(text == strings.ReplaceAll(strings.TrimSpace(raw), "`", "'") || text == strings.ReplaceAll(strings.TrimSpace(markdown), "`", "'")) {
+			source = ""
+		}
+	}
+	result := struct {
+		Source string       `json:"source"`
+		PDF    *exercisePDF `json:"pdf,omitempty"`
+	}{Source: source}
+	if pdf.ID > 0 {
+		pdf.Name = filepath.Base(pdf.Name)
+		result.PDF = &pdf
+	}
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) handleReferenceTypst(w http.ResponseWriter, r *http.Request) {

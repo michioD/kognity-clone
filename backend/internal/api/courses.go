@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"kognity-backend/internal/db"
 	"kognity-backend/internal/grading"
@@ -399,7 +400,25 @@ func (s *Server) handleUpdateCourse(w http.ResponseWriter, r *http.Request) {
 		}
 		newTitle = t
 	}
-	_, _ = s.DB.Exec("UPDATE courses SET code = ?, title = ?, updated_at = ? WHERE id = ?", newCode, newTitle, db.UtcNowISO(), courseID)
+	if req.ExamDate != nil && *req.ExamDate != "" {
+		if _, err := time.Parse(time.DateOnly, *req.ExamDate); err != nil {
+			writeError(w, 400, "Enter a valid exam date")
+			return
+		}
+	}
+	tx, err := s.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeError(w, 500, "Could not update course")
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE courses SET code = ?, title = ?, updated_at = ? WHERE id = ?", newCode, newTitle, db.UtcNowISO(), courseID); err == nil && req.ExamDate != nil {
+		_, err = tx.Exec(`INSERT INTO study_exams VALUES (?,?) ON CONFLICT(course_id) DO UPDATE SET exam_date=excluded.exam_date`, courseID, *req.ExamDate)
+	}
+	if err != nil || tx.Commit() != nil {
+		writeError(w, 500, "Could not update course")
+		return
+	}
 
 	courses, _ := mastery.GetCourseRollupsFast(s.DB, 0.0)
 	for _, c := range courses {

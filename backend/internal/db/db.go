@@ -255,6 +255,21 @@ CREATE TABLE IF NOT EXISTS attempts (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS study_exams (
+    course_id INTEGER PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+    exam_date TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_assessments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL UNIQUE,
+    outcome TEXT NOT NULL CHECK(outcome IN ('solved','partial','stuck','assisted','unsure')),
+    work TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_study_assessments_problem ON study_assessments(problem_id, id);
+
 CREATE TABLE IF NOT EXISTS mastery_rollups (
     entity_type TEXT NOT NULL CHECK(entity_type IN ('course','topic','subtopic')),
     entity_id INTEGER NOT NULL,
@@ -325,6 +340,7 @@ CREATE INDEX IF NOT EXISTS idx_problem_kcs_kc ON problem_kcs(kc_id);
 CREATE INDEX IF NOT EXISTS idx_problem_kcs_problem ON problem_kcs(problem_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_problem ON attempts(problem_id);
 CREATE INDEX IF NOT EXISTS idx_rollups_entity ON mastery_rollups(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_documents_course_hash ON course_documents(course_id, sha256);
 CREATE INDEX IF NOT EXISTS idx_passages_course_doc ON course_passages(course_id, doc_id);
 `
 

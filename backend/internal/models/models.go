@@ -35,6 +35,7 @@ type CourseCreateRequest struct {
 }
 
 type CourseUpdateRequest struct {
+	ExamDate *string `json:"exam_date"`
 	Code  *string `json:"code"`
 	Title *string `json:"title"`
 }
@@ -104,6 +105,7 @@ type TopicAccordionItem struct {
 }
 
 type CourseSummary struct {
+	ExamDate        string  `json:"exam_date"`
 	ID              int     `json:"id"`
 	Slug            string  `json:"slug"`
 	Code            string  `json:"code"`

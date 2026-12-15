@@ -62,6 +62,7 @@ export interface TopicAccordionItem {
 }
 
 export interface CourseSummary {
+  exam_date?: string;
   id: number;
   slug: string;
   code: string;
@@ -256,6 +257,9 @@ export interface RemediationItem {
 }
 
 export interface UsageSummaryOut {
+  monthly_budget_usd: number;
+  monthly_estimated_and_reserved_usd: number;
+  monthly_remaining_usd: number;
   total_cost_usd: number;
   total_calls: number;
   total_input_tokens: number;

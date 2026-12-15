@@ -197,15 +197,15 @@ func UpdateFSRSState(
 }
 
 type ProblemMasteryRow struct {
-	ID                  int
-	TopicID             *int64
-	SubtopicID          *int64
-	DifficultyTier      string
-	Conquered           bool
-	EarnedCredit        float64
-	FSRSStability       float64
-	FSRSLastReviewedAt  string
-	ActiveSeconds       int
+	ID                 int
+	TopicID            *int64
+	SubtopicID         *int64
+	DifficultyTier     string
+	Conquered          bool
+	EarnedCredit       float64
+	FSRSStability      float64
+	FSRSLastReviewedAt string
+	ActiveSeconds      int
 }
 
 type SubtopicMasteryStats struct {
@@ -561,10 +561,10 @@ func ApplyProblemReviewAndFIRE(conn *sql.DB, problemID int, isCorrect bool, scor
 		`, strings.Join(ph, ","))
 
 		type sibRow struct {
-			id                             int
-			tier, lastRev                  string
-			diff, stab, credit             float64
-			reps, lapses, conq             int
+			id                 int
+			tier, lastRev      string
+			diff, stab, credit float64
+			reps, lapses, conq int
 		}
 		var sibs []sibRow
 		sr, err := conn.Query(q, args...)
@@ -646,6 +646,7 @@ func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSu
 	if simulateDays == 0.0 {
 		rows, err := conn.Query(`
 			SELECT c.id, c.slug, c.code, c.title, c.description, c.source_folder,
+			       coalesce((SELECT exam_date FROM study_exams WHERE course_id=c.id),''),
 			       COALESCE(mr.mastery_pct, 0.0) AS mastery_pct,
 			       COALESCE(mr.easy_conquered, 0) AS easy_conquered,
 			       COALESCE(mr.easy_total, 0) AS easy_total,
@@ -670,7 +671,7 @@ func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSu
 			var cs models.CourseSummary
 			var act int
 			if err := rows.Scan(
-				&cs.ID, &cs.Slug, &cs.Code, &cs.Title, &cs.Description, &cs.SourceFolder,
+				&cs.ID, &cs.Slug, &cs.Code, &cs.Title, &cs.Description, &cs.SourceFolder, &cs.ExamDate,
 				&cs.MasteryPct, &cs.EasyConquered, &cs.EasyTotal,
 				&cs.MediumConquered, &cs.MediumTotal, &cs.HardConquered, &cs.HardTotal,
 				&act, &cs.FileCount, &cs.ProblemCount,
@@ -688,6 +689,7 @@ func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSu
 	// Simulate decay in memory without mutating persisted rollups
 	rows, err := conn.Query(`
 		SELECT c.id, c.slug, c.code, c.title, c.description, c.source_folder,
+		       coalesce((SELECT exam_date FROM study_exams WHERE course_id=c.id),''),
 		       (SELECT COUNT(*) FROM course_documents cd WHERE cd.course_id = c.id) AS file_count,
 		       (SELECT COUNT(*) FROM problems p WHERE p.course_id = c.id) AS problem_count
 		FROM courses c ORDER BY c.id ASC
@@ -698,7 +700,7 @@ func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSu
 	var out []models.CourseSummary
 	for rows.Next() {
 		var cs models.CourseSummary
-		if err := rows.Scan(&cs.ID, &cs.Slug, &cs.Code, &cs.Title, &cs.Description, &cs.SourceFolder, &cs.FileCount, &cs.ProblemCount); err != nil {
+		if err := rows.Scan(&cs.ID, &cs.Slug, &cs.Code, &cs.Title, &cs.Description, &cs.SourceFolder, &cs.ExamDate, &cs.FileCount, &cs.ProblemCount); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}

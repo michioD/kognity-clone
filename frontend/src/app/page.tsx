@@ -29,6 +29,7 @@ export default function CourseDashboardPage() {
   const [renameTarget, setRenameTarget] = useState<CourseSummary | null>(null);
   const [renameCode, setRenameCode] = useState("");
   const [renameTitle, setRenameTitle] = useState("");
+  const [examDate, setExamDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<CourseSummary | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -87,6 +88,7 @@ export default function CourseDashboardPage() {
     setRenameTarget(course);
     setRenameCode(course.code);
     setRenameTitle(course.title);
+    setExamDate(course.exam_date ?? "");
   };
 
   const openDeleteModal = (course: CourseSummary) => {
@@ -105,6 +107,7 @@ export default function CourseDashboardPage() {
         body: JSON.stringify({
           code: renameCode.trim() || renameTarget.code,
           title: renameTitle.trim(),
+          exam_date: examDate,
         }),
       });
       setCourses((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
@@ -158,6 +161,7 @@ export default function CourseDashboardPage() {
       <section className="welcome">
         <p><CalendarDays size={16} />{date?.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
         <h1>Good {greeting}<span>!</span></h1>
+        <Link href="/study" className="btn primary mt-4">Start Studying</Link>
         <div className="summary">
           <span><BookOpen /> <b>{initialLoad ? "–" : courses.length}</b> {courses.length === 1 ? "course" : "courses"}</span>
           <span><Layers /> <b>{initialLoad ? "–" : count}</b> {count === 1 ? "exercise" : "exercises"}</span>
@@ -241,7 +245,7 @@ export default function CourseDashboardPage() {
           className="popover fixed z-50 w-41" onBlur={e => {
             if (!e.currentTarget.contains(e.relatedTarget)) setContextMenu(null);
           }}>
-          <button autoFocus onClick={() => openRenameModal(contextMenu.course)}><Pencil size={15} /> Rename</button>
+          <button autoFocus onClick={() => openRenameModal(contextMenu.course)}><Pencil size={15} /> Edit course</button>
           <button onClick={() => openDeleteModal(contextMenu.course)} className="text-rose-600 dark:text-rose-400">
             <Trash2 size={15} />Delete
           </button>
@@ -249,10 +253,11 @@ export default function CourseDashboardPage() {
       )}
 
       {renameTarget && (
-        <Dialog title="Rename course" busy={actionBusy} onClose={closeDialog}>
+        <Dialog title="Edit course" busy={actionBusy} onClose={closeDialog}>
           <form onSubmit={handleRenameSubmit} className="space-y-4">
             <label className="field">Course code<input value={renameCode} onChange={e => setRenameCode(e.target.value)} /></label>
             <label className="field">Course name<input required data-focus value={renameTitle} onChange={e => setRenameTitle(e.target.value)} /></label>
+            <label className="field">Next exam <input type="date" value={examDate} onChange={e => setExamDate(e.target.value)} /></label>
             {actionError && <p role="alert" className="notice error">{actionError}</p>}
             <div className="flex justify-end gap-2">
               <button type="button" className="btn" disabled={actionBusy} onClick={closeDialog}>Cancel</button>

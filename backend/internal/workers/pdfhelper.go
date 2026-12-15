@@ -292,19 +292,29 @@ func (h *PDFHelper) ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir strin
 }
 
 func (h *PDFHelper) CropManualRegion(pdfPath, courseSlug, relPDFPath, cropsDir string, pageNumber int, x0, y0, x1, y1 float64, title string) (*ExtractedCrop, error) {
+	return h.cropRegion(pdfPath, courseSlug, relPDFPath, cropsDir, pageNumber, x0, y0, x1, y1, title, "", false)
+}
+
+func (h *PDFHelper) CropExerciseRegion(pdfPath, courseSlug, relPDFPath, cropsDir string, pageNumber int, x0, y0, x1, y1 float64, title, exerciseText string) (*ExtractedCrop, error) {
+	return h.cropRegion(pdfPath, courseSlug, relPDFPath, cropsDir, pageNumber, x0, y0, x1, y1, title, exerciseText, true)
+}
+
+func (h *PDFHelper) cropRegion(pdfPath, courseSlug, relPDFPath, cropsDir string, pageNumber int, x0, y0, x1, y1 float64, title, exerciseText string, smartExpand bool) (*ExtractedCrop, error) {
 	raw, err := h.runPythonOp(map[string]any{
-		"op":           "crop_manual",
-		"pdf_path":     pdfPath,
-		"course_slug":  courseSlug,
-		"rel_pdf_path": relPDFPath,
-		"crops_dir":    cropsDir,
-		"page_number":  pageNumber,
-		"x0":           x0,
-		"y0":           y0,
-		"x1":           x1,
-		"y1":           y1,
-		"title":        title,
-		"dpi":          150,
+		"op":            "crop_manual",
+		"pdf_path":      pdfPath,
+		"course_slug":   courseSlug,
+		"rel_pdf_path":  relPDFPath,
+		"crops_dir":     cropsDir,
+		"page_number":   pageNumber,
+		"x0":            x0,
+		"y0":            y0,
+		"x1":            x1,
+		"y1":            y1,
+		"title":         title,
+		"exercise_text": exerciseText,
+		"smart_expand":  smartExpand,
+		"dpi":           150,
 	})
 	if err != nil {
 		return nil, err

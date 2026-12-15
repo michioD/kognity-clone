@@ -297,20 +297,16 @@ func scanBankWithProgress(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHe
 			}
 			if isPDF {
 				b := q.Box
+				x0, y0, x1, y1 := 0.02, 0.05, 0.98, 0.95
 				if b[2] > b[0] && b[3] > b[1] && b[0] >= 0 && b[1] >= 0 && b[2] <= 1 && b[3] <= 1 {
-					// Add generous padding around AI-estimated boxes so exercises are never clipped.
-					const padX, padY = 0.04, 0.035
-					x0 := max(0.0, b[0]-padX)
-					y0 := max(0.0, b[1]-padY)
-					x1 := min(1.0, b[2]+padX)
-					y1 := min(1.0, b[3]+padY)
-					c, ce := pdf.CropManualRegion(file, slug, digest, cfg.ResolvedCropsDir(), q.Page, x0, y0, x1, y1, q.Title)
-					if ce != nil {
-						log.Printf("[ingestion] crop warning for %s p.%d: %v", filepath.Base(file), q.Page, ce)
-					} else {
-						q.Crop = c.CropRelPath
-						q.Figure = c.HasFigure
-					}
+					x0, y0, x1, y1 = b[0], b[1], b[2], b[3]
+				}
+				c, ce := pdf.CropExerciseRegion(file, slug, digest, cfg.ResolvedCropsDir(), q.Page, x0, y0, x1, y1, q.Title, q.Text)
+				if ce != nil {
+					log.Printf("[ingestion] crop warning for %s p.%d: %v", filepath.Base(file), q.Page, ce)
+				} else {
+					q.Crop = c.CropRelPath
+					q.Figure = c.HasFigure
 				}
 			}
 			if e = save(q); e != nil {

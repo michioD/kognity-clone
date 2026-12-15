@@ -17,6 +17,148 @@ ANCHOR_RE = re.compile(
 )
 
 
+def _norm_match(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def _extract_page_lines(page):
+    import fitz
+
+    text_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
+    lines_out = []
+    for block in text_dict.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            txt = "".join(sp.get("text", "") for sp in line.get("spans", [])).strip()
+            if not txt:
+                continue
+            bbox = line.get("bbox")
+            if bbox:
+                lines_out.append((fitz.Rect(bbox), txt, _norm_match(txt)))
+    lines_out.sort(key=lambda item: (item[0].y0, item[0].x0))
+    return lines_out
+
+
+def _expand_exercise_clip(page, base_clip, title: str, exercise_text: str):
+    """Expand an AI-estimated exercise crop using PyMuPDF text lines, images, and generous
+    redundancy so screenshots are never clipped (err on the side of too big)."""
+    import fitz
+
+    pr = page.rect
+    page_lines = _extract_page_lines(page)
+
+    # 1. Start with generous redundancy around the base box
+    pad_x = max(36.0, pr.width * 0.06)
+    pad_y_top = max(28.0, pr.height * 0.04)
+    pad_y_bot = max(56.0, pr.height * 0.075)
+
+    clip = fitz.Rect(
+        max(pr.x0, base_clip.x0 - pad_x),
+        max(pr.y0, base_clip.y0 - pad_y_top),
+        min(pr.x1, base_clip.x1 + pad_x),
+        min(pr.y1, base_clip.y1 + pad_y_bot),
+    )
+
+    # For single-column pages (or wide boxes), prefer full page width so right margins never clip
+    if (base_clip.width >= pr.width * 0.38) or not page_lines:
+        clip.x0 = min(clip.x0, pr.x0 + pr.width * 0.02)
+        clip.x1 = max(clip.x1, pr.x1 - pr.width * 0.02)
+
+    # 2. Text-anchor expansion: locate exercise start/end lines on the page
+    candidate_phrases = []
+    if title:
+        nt = _norm_match(title)
+        if len(nt) >= 5:
+            candidate_phrases.append(nt)
+    if exercise_text:
+        raw_lines = [ln.strip() for ln in exercise_text.splitlines() if ln.strip()]
+        # Check first 2 lines, last 2 lines, and any sub-part lines like (a), (b), (c), (d)
+        pick = raw_lines[:2] + raw_lines[-2:] + [ln for ln in raw_lines if re.match(r"^\([a-z0-9]+\)", ln, re.I)]
+        seen_p = set()
+        for ln in pick:
+            nl = _norm_match(ln)
+            if len(nl) >= 5 and nl not in seen_p:
+                seen_p.add(nl)
+                candidate_phrases.append(nl)
+
+    matched_rects = []
+    base_mid_y = (base_clip.y0 + base_clip.y1) * 0.5
+    max_search_dist = max(pr.height * 0.45, base_clip.height * 1.8)
+
+    for phrase in candidate_phrases:
+        tokens = [t for t in phrase.split() if len(t) >= 2]
+        if not tokens:
+            continue
+        best_line = None
+        best_score = 0.0
+        for lrect, _raw, lnorm in page_lines:
+            if not lnorm:
+                continue
+            # Direct substring match or high token overlap
+            if phrase in lnorm or (len(lnorm) >= 8 and lnorm in phrase):
+                score = 1.0
+            else:
+                hits = sum(1 for t in tokens if t in lnorm)
+                score = hits / len(tokens)
+            if score < 0.65:
+                continue
+            dist = abs(((lrect.y0 + lrect.y1) * 0.5) - base_mid_y)
+            if dist > max_search_dist:
+                continue
+            # Slightly prefer lines closer to the LLM box when multiple lines match
+            weighted = score - 0.15 * (dist / max(pr.height, 1.0))
+            if weighted > best_score:
+                best_score = weighted
+                best_line = lrect
+        if best_line is not None:
+            matched_rects.append(best_line)
+
+    if matched_rects:
+        anchor_rect = fitz.Rect(matched_rects[0])
+        for mr in matched_rects[1:]:
+            anchor_rect |= mr
+        # Union with generous padding around matched text lines
+        clip.x0 = min(clip.x0, anchor_rect.x0 - 24.0)
+        clip.x1 = max(clip.x1, anchor_rect.x1 + 24.0)
+        clip.y0 = min(clip.y0, anchor_rect.y0 - 22.0)
+        clip.y1 = max(clip.y1, anchor_rect.y1 + 36.0)
+
+    # 3. Snap to whole text lines so no top/bottom/left/right line is ever sliced in half
+    for _ in range(2):
+        expanded = False
+        for lrect, _raw, _lnorm in page_lines:
+            # Horizontal overlap check + vertical intersection
+            if lrect.y1 > clip.y0 and lrect.y0 < clip.y1 and lrect.x1 > clip.x0 - 20.0 and lrect.x0 < clip.x1 + 20.0:
+                new_x0 = min(clip.x0, lrect.x0 - 14.0)
+                new_x1 = max(clip.x1, lrect.x1 + 14.0)
+                new_y0 = min(clip.y0, lrect.y0 - 6.0)
+                new_y1 = max(clip.y1, lrect.y1 + 8.0)
+                if new_x0 < clip.x0 or new_x1 > clip.x1 or new_y0 < clip.y0 or new_y1 > clip.y1:
+                    clip = fitz.Rect(new_x0, new_y0, new_x1, new_y1)
+                    expanded = True
+        if not expanded:
+            break
+
+    # 4. Include any intersecting images or substantial vector figures completely
+    try:
+        for img in page.get_images(full=True):
+            for img_rect in page.get_image_rects(img[0]):
+                if not (img_rect & clip).is_empty and img_rect.get_area() > 400:
+                    clip |= img_rect
+    except Exception:
+        pass
+
+    # Final breathing room clamped to page bounds
+    clip = fitz.Rect(
+        max(pr.x0 + 2.0, clip.x0 - 12.0),
+        max(pr.y0 + 2.0, clip.y0 - 14.0),
+        min(pr.x1 - 2.0, clip.x1 + 12.0),
+        min(pr.y1 - 2.0, clip.y1 + 20.0),
+    )
+    return clip
+
+
 def _rect_intersects_visual(page, clip_rect) -> bool:
     import fitz
 
@@ -137,13 +279,13 @@ def cmd_crop_auto(req: dict) -> dict:
             for idx, (y_start, heading) in enumerate(anchors):
                 if len(crops) >= max_crops:
                     break
-                y_end = anchors[idx + 1][0] - 6.0 if idx + 1 < len(anchors) else page_rect.y1 - 24.0
-                clip_y0 = max(page_rect.y0 + 4.0, y_start - margin_y)
-                clip_y1 = min(page_rect.y1 - 4.0, max(clip_y0 + 48.0, y_end))
+                y_end = anchors[idx + 1][0] + 4.0 if idx + 1 < len(anchors) else page_rect.y1 - 8.0
+                clip_y0 = max(page_rect.y0 + 4.0, y_start - 18.0)
+                clip_y1 = min(page_rect.y1 - 4.0, max(clip_y0 + 56.0, y_end + 12.0))
                 clip = fitz.Rect(
-                    max(page_rect.x0, margin_x),
+                    max(page_rect.x0 + 4.0, page_rect.x0 + page_rect.width * 0.02),
                     clip_y0,
-                    min(page_rect.x1, page_rect.x1 - margin_x),
+                    min(page_rect.x1 - 4.0, page_rect.x1 - page_rect.width * 0.02),
                     clip_y1,
                 )
                 if clip.height < 36.0 or clip.width < 80.0:
@@ -203,10 +345,16 @@ def cmd_crop_manual(req: dict) -> dict:
             r.x0 + nx1 * r.width,
             r.y0 + ny1 * r.height,
         )
+        if req.get("smart_expand"):
+            clip = _expand_exercise_clip(page, clip, str(req.get("title") or ""), str(req.get("exercise_text") or ""))
         raw_text = page.get_text("text", clip=clip).strip()
         has_figure = _rect_intersects_visual(page, clip)
+        ex0 = (clip.x0 - r.x0) / max(r.width, 1.0)
+        ey0 = (clip.y0 - r.y0) / max(r.height, 1.0)
+        ex1 = (clip.x1 - r.x0) / max(r.width, 1.0)
+        ey1 = (clip.y1 - r.y0) / max(r.height, 1.0)
         source_hash = hashlib.sha256(
-            f"manual_snip:{course_slug}:{rel_pdf_path}:p{page_number}:{nx0:.4f}:{ny0:.4f}:{nx1:.4f}:{ny1:.4f}".encode("utf-8")
+            f"manual_snip:{course_slug}:{rel_pdf_path}:p{page_number}:{ex0:.4f}:{ey0:.4f}:{ex1:.4f}:{ey1:.4f}".encode("utf-8")
         ).hexdigest()[:32]
         crop_filename = f"snip_{course_slug}_{source_hash}.png"
         crop_abs = crops_dir / crop_filename

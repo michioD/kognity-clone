@@ -370,8 +370,13 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 		docs = []models.CourseDocumentOut{}
 	}
 
+	quickCredits, err := mastery.QuickPracticeCredits(s.readConn())
+	if err != nil {
+		writeError(w, 500, "Could not calculate course mastery")
+		return
+	}
 	writeJSON(w, http.StatusOK, models.CourseAccordionDetail{
-		CourseSummary: models.CourseSummary{
+		CourseSummary: mastery.WithQuickPracticeCredit(models.CourseSummary{
 			ID:              courseID,
 			Slug:            slug,
 			Code:            code,
@@ -379,7 +384,6 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 			Description:     desc,
 			SourceFolder:    srcFolder,
 			MasteryPct:      coursePct,
-			StrengthColor:   mastery.MasteryColor(coursePct),
 			HoursSpent:      math.Round(float64(cAct)/3600.0*100) / 100,
 			FileCount:       len(docs),
 			ProblemCount:    len(probs),
@@ -389,7 +393,7 @@ func (s *Server) handleGetCourseAccordion(w http.ResponseWriter, r *http.Request
 			MediumTotal:     cMT,
 			HardConquered:   cHC,
 			HardTotal:       cHT,
-		},
+		}, quickCredits),
 		NotationSheet: notation,
 		Topics:        topicItems,
 		Documents:     docs,

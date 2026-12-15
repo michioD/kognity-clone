@@ -9,6 +9,7 @@ import (
 
 	"kognity-backend/internal/db"
 	"kognity-backend/internal/drills"
+	"kognity-backend/internal/mastery"
 )
 
 var quickBank = drills.QuickQuestions()
@@ -141,5 +142,11 @@ func (s *Server) handleQuickAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Your answer was saved. The next question could not be loaded")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"correct": correct, "correct_choice": q.Correct, "explanation": q.Explanation, "next": next})
+	credits, err := mastery.QuickPracticeCredits(s.readConn())
+	if err != nil {
+		writeError(w, 500, "Your answer was saved. Mastery credit could not be calculated")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"correct": correct, "correct_choice": q.Correct,
+		"explanation": q.Explanation, "mastery_points": credits[q.Course], "next": next})
 }

@@ -62,6 +62,7 @@ export interface TopicAccordionItem {
 }
 
 export interface CourseSummary {
+  quick_practice_points: number;
   exam_date?: string;
   id: number;
   slug: string;

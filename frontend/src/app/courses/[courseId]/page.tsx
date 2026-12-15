@@ -259,7 +259,10 @@ export default function CourseAccordionPage() {
             <span><Layers />{course.problem_count} {course.problem_count === 1 ? "exercise" : "exercises"}</span>
             <span><Clock3 />{studyTime(course.hours_spent)} studied</span>
           </div>
-          <div className="mt-5 max-w-sm"><StrengthBar masteryPct={course.mastery_pct} label="Course mastery" /></div>
+          <div className="mt-5 max-w-sm space-y-1">
+            <StrengthBar masteryPct={course.mastery_pct} label="Course mastery" />
+            {course.quick_practice_points > 0 && <p className="text-xs text-[var(--muted)]">{course.quick_practice_points} pts from Quick Practice</p>}
+          </div>
         </div>
       </section>
       <div className="flex flex-wrap gap-2.5">

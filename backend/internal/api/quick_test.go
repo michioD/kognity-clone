@@ -81,3 +81,58 @@ func TestQuickPracticeLocksAnswersAndRevisitsMissedSkill(t *testing.T) {
 		t.Fatalf("quick=%d mastery=%d API=%d: %v", quick, mastery, apiCalls, err)
 	}
 }
+
+func TestQuickPracticeAddsCappedCourseMastery(t *testing.T) {
+	root := t.TempDir()
+	conn, err := db.InitDB(filepath.Join(root, "quick-credit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(`INSERT INTO courses(id,code,slug,title,created_at,updated_at) VALUES
+		(1,'IS1200','is1200','Computer Hardware','',''),(2,'EL2805','el2805','Reinforcement Learning','','')`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(conn, &config.Settings{RootDir: root, DataDir: root}, nil, nil, nil).Handler()
+	insert := func(id, attempt string, correct int) {
+		t.Helper()
+		if _, err := conn.Exec(`INSERT INTO quick_attempts(question_id,request_id,choice,is_correct,created_at)
+			VALUES(?,?,0,?,?)`, id, attempt, correct, db.UtcNowISO()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want float64) {
+		t.Helper()
+		for _, suffix := range []string{"", "?simulate_days=3"} {
+			w := doReq(h, "GET", "/api/courses"+suffix, nil)
+			var result []struct {
+				Mastery float64 `json:"mastery_pct"`
+				Quick   float64 `json:"quick_practice_points"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || len(result) != 2 || result[0].Mastery != want || result[0].Quick != want || result[1].Mastery != 0 {
+				t.Fatalf("expected %.2f Quick Practice points: %s (%v)", want, w.Body, err)
+			}
+		}
+		w := doReq(h, "GET", "/api/courses/1", nil)
+		var detail struct {
+			Mastery float64 `json:"mastery_pct"`
+			Quick   float64 `json:"quick_practice_points"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || w.Code != 200 || detail.Mastery != want || detail.Quick != want {
+			t.Fatalf("course view: %s (%v)", w.Body, err)
+		}
+	}
+	insert("hex-place-value-0", "wrong-first", 0)
+	insert("hex-place-value-0", "same-card-after-feedback", 1)
+	check(0)
+	insert("hex-place-value-1", "new-correct", 1)
+	check(.63)
+	insert("hex-place-value-1", "repeat-correct", 1)
+	check(.63)
+	for _, q := range quickBank {
+		if q.Course == "is1200" {
+			insert(q.ID, q.ID, 1)
+		}
+	}
+	check(5)
+}

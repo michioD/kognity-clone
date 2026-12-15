@@ -7,7 +7,7 @@ import { apiFetch } from "@/lib/api";
 
 type Course = "" | "is1200" | "el2805";
 type Question = { id: string; course: Exclude<Course, "">; prompt: string; choices: string[] };
-type Answer = { correct: boolean; correct_choice: number; explanation: string; next: Question | null };
+type Answer = { correct: boolean; correct_choice: number; explanation: string; mastery_points: number; next: Question | null };
 
 const courses = {
   "": "All topics",
@@ -124,6 +124,7 @@ export default function QuickPracticePage() {
         {answer && <div role="status" className="rounded-xl bg-[var(--subtle)] px-4 py-3">
           <p className="font-semibold">{answer.correct ? "Correct" : "Review this idea"}</p>
           <MathRenderer content={answer.explanation} />
+          <p className="mt-2 text-sm text-[var(--muted)]">Quick Practice mastery · {Number(answer.mastery_points.toFixed(2))} / 5 pts</p>
         </div>}
       </article>
       <div className="sticky bottom-2 z-10 rounded-xl bg-[var(--bg)] p-2 pb-[max(.5rem,env(safe-area-inset-bottom))]">

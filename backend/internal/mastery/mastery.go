@@ -643,6 +643,10 @@ func ApplyProblemReviewAndFIRE(conn *sql.DB, problemID int, isCorrect bool, scor
 }
 
 func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSummary, error) {
+	quickCredits, err := QuickPracticeCredits(conn)
+	if err != nil {
+		return nil, err
+	}
 	if simulateDays == 0.0 {
 		rows, err := conn.Query(`
 			SELECT c.id, c.slug, c.code, c.title, c.description, c.source_folder,
@@ -678,10 +682,8 @@ func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSu
 			); err != nil {
 				return nil, err
 			}
-			cs.MasteryPct = roundN(cs.MasteryPct, 2)
-			cs.StrengthColor = MasteryColor(cs.MasteryPct)
 			cs.HoursSpent = roundN(float64(act)/3600.0, 2)
-			out = append(out, cs)
+			out = append(out, WithQuickPracticeCredit(cs, quickCredits))
 		}
 		return out, nil
 	}
@@ -768,8 +770,8 @@ func GetCourseRollupsFast(conn *sql.DB, simulateDays float64) ([]models.CourseSu
 			pct = roundN(totWSum/totW, 2)
 		}
 		out[i].MasteryPct = pct
-		out[i].StrengthColor = MasteryColor(pct)
 		out[i].HoursSpent = roundN(float64(actSum)/3600.0, 2)
+		out[i] = WithQuickPracticeCredit(out[i], quickCredits)
 	}
 	return out, nil
 }

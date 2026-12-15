@@ -105,24 +105,25 @@ type TopicAccordionItem struct {
 }
 
 type CourseSummary struct {
-	ExamDate        string  `json:"exam_date"`
-	ID              int     `json:"id"`
-	Slug            string  `json:"slug"`
-	Code            string  `json:"code"`
-	Title           string  `json:"title"`
-	Description     string  `json:"description"`
-	SourceFolder    string  `json:"source_folder"`
-	MasteryPct      float64 `json:"mastery_pct"`
-	StrengthColor   string  `json:"strength_color"`
-	HoursSpent      float64 `json:"hours_spent"`
-	FileCount       int     `json:"file_count"`
-	ProblemCount    int     `json:"problem_count"`
-	EasyConquered   int     `json:"easy_conquered"`
-	EasyTotal       int     `json:"easy_total"`
-	MediumConquered int     `json:"medium_conquered"`
-	MediumTotal     int     `json:"medium_total"`
-	HardConquered   int     `json:"hard_conquered"`
-	HardTotal       int     `json:"hard_total"`
+	ExamDate            string  `json:"exam_date"`
+	ID                  int     `json:"id"`
+	Slug                string  `json:"slug"`
+	Code                string  `json:"code"`
+	Title               string  `json:"title"`
+	Description         string  `json:"description"`
+	SourceFolder        string  `json:"source_folder"`
+	MasteryPct          float64 `json:"mastery_pct"`
+	QuickPracticePoints float64 `json:"quick_practice_points"`
+	StrengthColor       string  `json:"strength_color"`
+	HoursSpent          float64 `json:"hours_spent"`
+	FileCount           int     `json:"file_count"`
+	ProblemCount        int     `json:"problem_count"`
+	EasyConquered       int     `json:"easy_conquered"`
+	EasyTotal           int     `json:"easy_total"`
+	MediumConquered     int     `json:"medium_conquered"`
+	MediumTotal         int     `json:"medium_total"`
+	HardConquered       int     `json:"hard_conquered"`
+	HardTotal           int     `json:"hard_total"`
 }
 
 type CourseDocumentOut struct {

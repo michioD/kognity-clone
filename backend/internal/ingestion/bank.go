@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,9 +47,14 @@ func Resolve(conn *sql.DB, course, id int, choice string) error {
 	sub, topic := q.Existing, q.Parent
 	if choice == "existing" {
 		e = tx.QueryRow("SELECT topic_id FROM subtopics WHERE id=? AND course_id=?", sub, course).Scan(&topic)
-	} else if choice == "new" && q.NewSubtopic != "" {
+	} else if choice == "new" {
+		if q.NewSubtopic == "" {
+			q.NewSubtopic = "General"
+		}
 		if q.NewTopic != "" {
 			topic, e = insertOrdered(tx, course, 0, q.NewTopic, q.BeforeTopic, hash)
+		} else if topic == 0 {
+			topic, e = insertOrdered(tx, course, 0, "Course Topics", 0, hash)
 		} else {
 			e = tx.QueryRow("SELECT id FROM topics WHERE course_id=? AND id=?", course, topic).Scan(&topic)
 		}
@@ -119,7 +125,26 @@ func localScanKey(topic int, digest string) string {
 	return fmt.Sprintf("local:%d:%s", topic, digest)
 }
 
+var ignoredScanBasenames = map[string]bool{
+	"requirements.txt":     true,
+	"requirements-dev.txt": true,
+	"license":              true,
+	"license.txt":          true,
+	"license.md":           true,
+	"cmakelists.txt":       true,
+	"authors.txt":          true,
+	"contributors.txt":     true,
+	"notice.txt":           true,
+}
+
 func scanBank(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHelper, router llm.Generator, course, target int, doc int64, slug, file string, local bool, crops []workers.ExtractedCrop) (int, error) {
+	return scanBankWithProgress(conn, cfg, pdf, router, course, target, doc, slug, file, local, crops, nil)
+}
+
+func scanBankWithProgress(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHelper, router llm.Generator, course, target int, doc int64, slug, file string, local bool, crops []workers.ExtractedCrop, onBatch func(start, end, total int)) (int, error) {
+	if ignoredScanBasenames[strings.ToLower(filepath.Base(file))] {
+		return 0, nil
+	}
 	var pages int
 	var digest string
 	if e := conn.QueryRow("SELECT page_count,sha256 FROM course_documents WHERE id=?", doc).Scan(&pages, &digest); e != nil {
@@ -191,8 +216,12 @@ func scanBank(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHelper, router
 		return 0, e
 	}
 	defer os.RemoveAll(dir)
-	for start := 1; start <= max(pages, 1); start += 4 {
-		end := min(start+3, max(pages, 1))
+	totalPages := max(pages, 1)
+	for start := 1; start <= totalPages; start += 4 {
+		end := min(start+3, totalPages)
+		if onBatch != nil {
+			onBatch(start, end, totalPages)
+		}
 		var outline, bank, content string
 		for _, item := range []struct {
 			out   *string
@@ -221,36 +250,52 @@ func scanBank(conn *sql.DB, cfg *config.Settings, pdf *workers.PDFHelper, router
 				images = append(images, path)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		result, e := router.Generate(ctx, conn, llm.GenerateRequest{TaskType: "bank", Slot: "solution", CourseID: &course, StaticPrefix: instruction, VariablePrompt: fmt.Sprintf("Selected topic %d. Outline:\n%s\nBank:\n%s\nPages %d-%d:\n%s", target, outline, bank, start, end, content), ImagePaths: images, ResponseMimeType: "application/json", MaxOutputTokens: 16384})
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		result, e := router.Generate(ctx, conn, llm.GenerateRequest{
+			TaskType:         "bank",
+			Slot:             "solution",
+			ThinkingLevel:    "medium",
+			CourseID:         &course,
+			StaticPrefix:     instruction,
+			VariablePrompt:   fmt.Sprintf("Selected topic %d. Outline:\n%s\nBank:\n%s\nPages %d-%d:\n%s", target, outline, bank, start, end, content),
+			ImagePaths:       images,
+			ResponseMimeType: "application/json",
+			MaxOutputTokens:  16384,
+		})
 		cancel()
 		if e != nil {
-			return count, fmt.Errorf("exercise analysis failed, check model settings and retry")
+			return count, fmt.Errorf("exercise analysis failed: %w", e)
 		}
 		var batch struct{ Questions []Candidate }
 		raw, _ := json.Marshal(result.ParsedJSON)
 		if json.Unmarshal(raw, &batch) != nil || batch.Questions == nil {
-			return count, fmt.Errorf("invalid exercise analysis")
+			return count, fmt.Errorf("invalid exercise analysis JSON")
 		}
 		for _, q := range batch.Questions {
 			q.Crop = ""
 			if q.Parent == 0 {
 				q.Parent = target
 			}
-			if q.Page < start || q.Page > end || q.Typst == "" || q.Reference == "" {
-				return count, fmt.Errorf("incomplete exercise analysis")
+			if strings.TrimSpace(q.Text) == "" {
+				continue
+			}
+			if q.Page < start || q.Page > end {
+				q.Page = start
 			}
 			if isPDF {
 				b := q.Box
-				c, e := pdf.CropManualRegion(file, slug, digest, cfg.ResolvedCropsDir(), q.Page, b[0], b[1], b[2], b[3], q.Title)
-				if e != nil {
-					return count, e
+				if b[2] > b[0] && b[3] > b[1] && b[0] >= 0 && b[1] >= 0 && b[2] <= 1 && b[3] <= 1 {
+					c, ce := pdf.CropManualRegion(file, slug, digest, cfg.ResolvedCropsDir(), q.Page, b[0], b[1], b[2], b[3], q.Title)
+					if ce != nil {
+						log.Printf("[ingestion] crop warning for %s p.%d: %v", filepath.Base(file), q.Page, ce)
+					} else {
+						q.Crop = c.CropRelPath
+						q.Figure = c.HasFigure
+					}
 				}
-				q.Crop = c.CropRelPath
-				q.Figure = c.HasFigure
 			}
 			if e = save(q); e != nil {
-				return count, e
+				log.Printf("[ingestion] save warning for %s: %v", filepath.Base(file), e)
 			}
 		}
 	}

@@ -9,14 +9,18 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"kognity-backend/internal/config"
@@ -26,12 +30,19 @@ import (
 const HardMaxOutputTokens = 16384
 
 var ModelPricingPerM = map[string][2]float64{
-	"gemini-3.8-flash":  {0.15, 0.60},
-	"gemini-4-hydrogen": {0.30, 1.80},
-	"gemini-4-neon":     {1.25, 10.00},
-	"gemini-2.5-flash":  {0.15, 0.60},
-	"gemini-2.5-pro":    {1.25, 10.00},
-	"glm-ocr":           {0.0, 0.0},
+	"gemini-3.8-flash":       {0.15, 0.60},
+	"gemini-3-flash-preview": {0.15, 0.60},
+	"gemini-3.1-flash-lite":  {0.075, 0.30},
+	"gemini-4-hydrogen":      {0.30, 1.80},
+	"gemini-4-neon":          {1.25, 10.00},
+	"gemini-2.5-flash":       {0.15, 0.60},
+	"gemini-2.5-pro":         {1.25, 10.00},
+	"glm-ocr":                {0.0, 0.0},
+}
+
+var defaultGeminiFallbacks = []string{
+	"gemini-3-flash-preview",
+	"gemini-3.1-flash-lite",
 }
 
 type RuntimeSettings struct {
@@ -175,15 +186,115 @@ func ParseJSONResponse(rawText string) map[string]any {
 }
 
 type Router struct {
-	cfg        *config.Settings
-	httpClient *http.Client
+	cfg           *config.Settings
+	httpClient    *http.Client
+	cooldownMu    sync.Mutex
+	cooldownUntil map[string]time.Time
 }
 
 func NewRouter(cfg *config.Settings) *Router {
-	return &Router{
-		cfg:        cfg,
-		httpClient: &http.Client{Timeout: 120 * time.Second},
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       90 * time.Second,
 	}
+	return &Router{
+		cfg:           cfg,
+		httpClient:    &http.Client{Transport: transport},
+		cooldownUntil: make(map[string]time.Time),
+	}
+}
+
+func (r *Router) isCoolingDown(model string) bool {
+	r.cooldownMu.Lock()
+	defer r.cooldownMu.Unlock()
+	until, ok := r.cooldownUntil[model]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(r.cooldownUntil, model)
+		return false
+	}
+	return true
+}
+
+func (r *Router) markCooldown(model string, d time.Duration) {
+	r.cooldownMu.Lock()
+	r.cooldownUntil[model] = time.Now().Add(d)
+	r.cooldownMu.Unlock()
+}
+
+type geminiHTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *geminiHTTPError) Error() string {
+	b := e.Body
+	if len(b) > 300 {
+		b = b[:300]
+	}
+	return fmt.Sprintf("gemini HTTP %d: %s", e.StatusCode, b)
+}
+
+func (r *Router) candidateModels(primary, fallback string) []string {
+	var all []string
+	seen := map[string]bool{}
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m != "" && !seen[m] {
+			seen[m] = true
+			all = append(all, m)
+		}
+	}
+	add(primary)
+	add(fallback)
+	for _, m := range defaultGeminiFallbacks {
+		add(m)
+	}
+	var ready, cooling []string
+	for _, m := range all {
+		if r.isCoolingDown(m) {
+			cooling = append(cooling, m)
+		} else {
+			ready = append(ready, m)
+		}
+	}
+	if len(ready) == 0 {
+		return all
+	}
+	return append(ready, cooling...)
+}
+
+func attemptTimeoutFor(taskType, thinkingLevel string) time.Duration {
+	if taskType == "bank" {
+		return 45 * time.Second
+	}
+	if strings.EqualFold(thinkingLevel, "high") {
+		return 120 * time.Second
+	}
+	return 60 * time.Second
+}
+
+func cooldownForErr(err error) time.Duration {
+	var he *geminiHTTPError
+	if errors.As(err, &he) {
+		switch he.StatusCode {
+		case http.StatusTooManyRequests, http.StatusNotFound:
+			return 5 * time.Minute
+		case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
+			return 60 * time.Second
+		default:
+			return 0
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return 5 * time.Minute
+	}
+	return 30 * time.Second
 }
 
 func (r *Router) GetRuntimeSettings(conn *sql.DB) RuntimeSettings {
@@ -392,15 +503,15 @@ func (r *Router) callGemini(ctx context.Context, apiKey, model, prompt string, i
 	if err != nil {
 		return "", 0, 0, 0, 0, err
 	}
-	if resp.StatusCode >= 400 && thinkingLevel != "" && thinkingLevel != "none" {
-		// Retry once without thinkingConfig if model rejects thinking_level
+	if resp.StatusCode == http.StatusBadRequest && thinkingLevel != "" && thinkingLevel != "none" {
+		// Retry once without thinkingConfig only when the model rejects thinking_level (HTTP 400)
 		resp2, rb2, err2 := doReq(false)
 		if err2 == nil {
 			resp, rb = resp2, rb2
 		}
 	}
 	if resp.StatusCode >= 400 {
-		return "", 0, 0, 0, 0, fmt.Errorf("gemini HTTP %d: %s", resp.StatusCode, string(rb))
+		return "", 0, 0, 0, 0, &geminiHTTPError{StatusCode: resp.StatusCode, Body: string(rb)}
 	}
 	var parsed geminiResponse
 	if err := json.Unmarshal(rb, &parsed); err != nil {
@@ -480,20 +591,37 @@ func (r *Router) Generate(ctx context.Context, conn *sql.DB, req GenerateRequest
 	var inTok, cachedTok, outTok, thinkTok int
 
 	if cfg.GeminiAPIKey != "" {
-		var err error
-		textOut, inTok, cachedTok, outTok, thinkTok, err = r.callGemini(
-			ctx, cfg.GeminiAPIKey, primaryModel, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType,
-		)
-		if err != nil {
-			if fallbackModel != "" && fallbackModel != primaryModel {
-				usedModel = fallbackModel
-				textOut, inTok, cachedTok, outTok, thinkTok, err = r.callGemini(
-					ctx, cfg.GeminiAPIKey, fallbackModel, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType,
-				)
+		candidates := r.candidateModels(primaryModel, fallbackModel)
+		perAttempt := attemptTimeoutFor(req.TaskType, effThinking)
+		var lastErr error
+		for _, candidate := range candidates {
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+				break
 			}
-			if err != nil {
-				return CallResult{}, fmt.Errorf("Gemini call failed (%s): %w", primaryModel, err)
+			attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
+			textOut, inTok, cachedTok, outTok, thinkTok, lastErr = r.callGemini(
+				attemptCtx, cfg.GeminiAPIKey, candidate, fullPrompt, req.ImagePaths, effThinking, maxOut, req.ResponseMimeType,
+			)
+			cancel()
+			if lastErr == nil {
+				usedModel = candidate
+				break
 			}
+			if cd := cooldownForErr(lastErr); cd > 0 {
+				log.Printf("[llm] model %s failed (%v); cooling down %v and failing over", candidate, lastErr, cd)
+				r.markCooldown(candidate, cd)
+			} else {
+				log.Printf("[llm] model %s failed (%v)", candidate, lastErr)
+			}
+			// Don't fail over on invalid API key (401/403)
+			var he *geminiHTTPError
+			if errors.As(lastErr, &he) && (he.StatusCode == http.StatusUnauthorized || he.StatusCode == http.StatusForbidden) {
+				break
+			}
+		}
+		if lastErr != nil {
+			return CallResult{}, fmt.Errorf("Gemini call failed (%s): %w", primaryModel, lastErr)
 		}
 	} else if cfg.OpenAICompatBaseURL != "" {
 		effTier = "local"
@@ -548,22 +676,49 @@ func (r *Router) StreamGenerate(ctx context.Context, conn *sql.DB, req GenerateR
 	}
 
 	t0 := time.Now()
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s", model, cfg.GeminiAPIKey)
 	body, _ := json.Marshal(buildGeminiPayload(fullPrompt, nil, effThinking, maxOut, "", true))
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return err
+	var resp *http.Response
+	var usedModel string
+	var lastErr error
+	for _, candidate := range r.candidateModels(model, "") {
+		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s", candidate, cfg.GeminiAPIKey)
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			lastErr = err
+			break
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		rResp, err := r.httpClient.Do(httpReq)
+		if err != nil {
+			lastErr = err
+			if cd := cooldownForErr(err); cd > 0 {
+				r.markCooldown(candidate, cd)
+			}
+			continue
+		}
+		if rResp.StatusCode >= 400 {
+			rb, _ := io.ReadAll(rResp.Body)
+			_ = rResp.Body.Close()
+			he := &geminiHTTPError{StatusCode: rResp.StatusCode, Body: string(rb)}
+			lastErr = he
+			if cd := cooldownForErr(he); cd > 0 {
+				r.markCooldown(candidate, cd)
+			}
+			if rResp.StatusCode == http.StatusUnauthorized || rResp.StatusCode == http.StatusForbidden {
+				break
+			}
+			continue
+		}
+		resp = rResp
+		usedModel = candidate
+		lastErr = nil
+		break
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := r.httpClient.Do(httpReq)
-	if err != nil {
-		return err
+	if lastErr != nil || resp == nil {
+		return fmt.Errorf("gemini stream failed (%s): %w", model, lastErr)
 	}
+	model = usedModel
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		rb, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("gemini stream HTTP %d: %s", resp.StatusCode, string(rb))
-	}
 
 	var fullText strings.Builder
 	var inTok, cachedTok, outTok, thinkTok int

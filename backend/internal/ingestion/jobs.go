@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -59,15 +60,17 @@ type UploadFile struct {
 }
 
 type folderJob struct {
-	conn                            *sql.DB
-	cfg                             *config.Settings
-	router                          llm.Generator
-	pdf                             *workers.PDFHelper
-	course, topic                   int
-	slug, id                        string
-	local                           bool
-	docs, media, exercises, skipped int
-	lastUpdate                      time.Time
+	conn                                                *sql.DB
+	cfg                                                 *config.Settings
+	router                                              llm.Generator
+	pdf                                                 *workers.PDFHelper
+	course, topic                                       int
+	slug, id                                            string
+	local                                               bool
+	docs, media, exercises, skipped                     int
+	scannedOK, failedScans                              int
+	firstScanErr                                        string
+	lastUpdate                                          time.Time
 }
 
 // Report at most ten intermediate states a second, even for thousands of tiny files.
@@ -88,6 +91,11 @@ func RunCourseUploadJob(conn *sql.DB, cfg *config.Settings, pdfHelper *workers.P
 		updateJob(conn, jobID, "failed", 1, "Indexing failed", nil, &msg)
 		return
 	}
+	if j.failedScans > 0 && j.scannedOK == 0 && j.exercises == 0 {
+		msg := j.firstScanErr
+		updateJob(conn, jobID, "failed", 1, "Indexing failed", nil, &msg)
+		return
+	}
 	if j.docs+j.media+j.exercises > 0 {
 		_ = mastery.RecomputeCourseRollups(conn, courseID, 0)
 	}
@@ -95,7 +103,10 @@ func RunCourseUploadJob(conn *sql.DB, cfg *config.Settings, pdfHelper *workers.P
 	if j.skipped > 0 {
 		msg += fmt.Sprintf(" %d unchanged.", j.skipped)
 	}
-	updateJob(conn, jobID, "completed", 1, msg, map[string]any{"local_only": j.local, "course_id": courseID, "added_docs": j.docs, "media_indexed": j.media, "crops_created": j.exercises, "unchanged": j.skipped}, nil)
+	if j.failedScans > 0 {
+		msg += fmt.Sprintf(" (%d file(s) failed exercise scan: %s)", j.failedScans, j.firstScanErr)
+	}
+	updateJob(conn, jobID, "completed", 1, msg, map[string]any{"local_only": j.local, "course_id": courseID, "added_docs": j.docs, "media_indexed": j.media, "crops_created": j.exercises, "unchanged": j.skipped, "failed_scans": j.failedScans}, nil)
 }
 
 type prepared struct {
@@ -180,7 +191,9 @@ reserve:
 			if d.err != nil {
 				return d.err
 			}
-			if err := j.commit(d, helpers[0]); err != nil {
+			fileIdx := start + i
+			j.progress(.05+.94*float64(fileIdx)/float64(len(queue)), fmt.Sprintf("Indexing %d of %d · %s", fileIdx+1, len(queue), filepath.Base(d.Path)))
+			if err := j.commit(d, helpers[0], fileIdx, len(queue)); err != nil {
 				return fmt.Errorf("%s: %w", d.RelativePath, err)
 			}
 			d.Pages = nil
@@ -227,7 +240,7 @@ func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
 	return nil
 }
 
-func (j *folderJob) commit(d *prepared, pdf *workers.PDFHelper) error {
+func (j *folderJob) commit(d *prepared, pdf *workers.PDFHelper, fileIdx, totalFiles int) error {
 	if d.id != 0 {
 		j.skipped++
 	} else if MediaExtensions[strings.ToLower(filepath.Ext(d.Path))] {
@@ -247,9 +260,21 @@ func (j *folderJob) commit(d *prepared, pdf *workers.PDFHelper) error {
 	if !d.scan {
 		return nil
 	}
-	n, err := scanBank(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, j.local, d.crops)
+	base := filepath.Base(d.Path)
+	n, err := scanBankWithProgress(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, j.local, d.crops, func(start, end, total int) {
+		j.progress(.05+.94*float64(fileIdx)/float64(max(totalFiles, 1)), fmt.Sprintf("Analyzing %d of %d · %s (p.%d-%d/%d)", fileIdx+1, totalFiles, base, start, end, total))
+	})
 	j.exercises += n
-	return err
+	if err != nil {
+		log.Printf("[ingestion] scanBank failed for %s: %v", d.RelativePath, err)
+		j.failedScans++
+		if j.firstScanErr == "" {
+			j.firstScanErr = fmt.Sprintf("%s: %v", d.RelativePath, err)
+		}
+		return nil
+	}
+	j.scannedOK++
+	return nil
 }
 
 func (j *folderJob) indexMedia(d *prepared) error {

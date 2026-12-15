@@ -10,7 +10,10 @@ import re
 import sys
 from pathlib import Path
 
-LABELLED_EXERCISE = re.compile(r"^\s*(?:Exercise|Problem|Task|Question|Uppgift)\s+\d+(?:\.\d+)?\b", re.I)
+LABELLED_EXERCISE = re.compile(r"^\s*(?:Exercise|(?:Practice )?Problem|Task|Question|Uppgift)\s+\d+(?:\.\d+)?\b", re.I)
+TEXTBOOK_PRACTICE = re.compile(r"^\s*Practice Problem\s+\d+\.\d+\s*\(solution page\s+\d+\)", re.I)
+TEXTBOOK_HOMEWORK = re.compile(r"^\s*\d+\.\d+\s*[◆♦]+(?:\s|$)")
+NUMBERED_SECTION = re.compile(r"^\s*\d+(?:\.\d+){2,}\s*$")
 NUMBERED_EXAM_QUESTION = re.compile(r"^\s*[1-9]\d?\.\s+\S")
 SCORED_QUESTION = re.compile(r"^\s*[1-9]\d?\.\s*\(\s*\d+(?:\.\d+)?\s*(?:p|pts?|points?|poäng)\s*\)", re.I)
 EXAM_HEADING = re.compile(r"\b(?:quiz|exam|tentamen)\s*(?:\d+)?\s*$", re.I)
@@ -261,6 +264,7 @@ def cmd_crop_auto(req: dict) -> dict:
 
     doc = fitz.open(str(pdf_path))
     crops = []
+    textbook = req.get("textbook", False)
     try:
         exam_seen = False
         for page_idx in range(len(doc)):
@@ -277,17 +281,25 @@ def cmd_crop_auto(req: dict) -> dict:
                 numbered = SCORED_QUESTION.match(line) or (
                     exam_seen and rect.y0 < page_rect.height / 3 and NUMBERED_EXAM_QUESTION.match(line)
                 )
-                if SOLUTION_RE.match(line):
+                if SOLUTION_RE.match(line) or NUMBERED_SECTION.match(line):
                     anchors.append((rect.y0, None))
-                elif LABELLED_EXERCISE.match(line) or numbered and not has_solutions:
-                    if not anchors or abs(rect.y0 - anchors[-1][0]) > 8.0:
-                        anchors.append((rect.y0, line[:100]))
+                else:
+                    labelled = (TEXTBOOK_PRACTICE.match(line) if textbook else LABELLED_EXERCISE.match(line))
+                    if labelled or TEXTBOOK_HOMEWORK.match(line) or (not textbook and numbered and not has_solutions):
+                        if not anchors or abs(rect.y0 - anchors[-1][0]) > 8.0:
+                            anchors.append((rect.y0, line[:100]))
+            dividers = []
+            if textbook and any(label and TEXTBOOK_PRACTICE.match(label) for _, label in anchors):
+                dividers = sorted(d["rect"].y0 for d in page.get_drawings()
+                                  if d["rect"].width >= page_rect.width * .6 and d["rect"].height < 2)
             for idx, (y_start, heading) in enumerate(anchors):
                 if len(crops) >= max_crops:
                     break
                 if heading is None:
                     continue
                 y_end = anchors[idx + 1][0] if idx + 1 < len(anchors) else page_rect.y1 - 8.0
+                if TEXTBOOK_PRACTICE.match(heading) and any(abs(y - y_start) < 10 for y in dividers):
+                    y_end = min(y_end, next((y + 3 for y in dividers if y > y_start + 30), y_end))
                 clip_y0 = max(page_rect.y0, y_start - 1.0)
                 clip_y1 = y_end - 1.0
                 clip = fitz.Rect(

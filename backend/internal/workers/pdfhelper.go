@@ -260,11 +260,11 @@ func (h *PDFHelper) RenderPagePNG(pdfPath string, pageNumber, dpi int) ([]byte, 
 }
 
 func (h *PDFHelper) CropExercisesAuto(pdfPath, courseSlug, relPDFPath, cropsDir string, maxCrops int) []ExtractedCrop {
-	crops, _ := h.ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir, maxCrops)
+	crops, _ := h.ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir, maxCrops, false)
 	return crops
 }
 
-func (h *PDFHelper) ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir string, maxCrops int) ([]ExtractedCrop, error) {
+func (h *PDFHelper) ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir string, maxCrops int, textbook bool) ([]ExtractedCrop, error) {
 	raw, err := h.runPythonOp(map[string]any{
 		"op":           "crop_auto",
 		"pdf_path":     pdfPath,
@@ -272,6 +272,7 @@ func (h *PDFHelper) ExtractCrops(pdfPath, courseSlug, relPDFPath, cropsDir strin
 		"rel_pdf_path": relPDFPath,
 		"crops_dir":    cropsDir,
 		"max_crops":    maxCrops,
+		"textbook":     textbook,
 		"dpi":          150,
 	})
 	if err != nil {

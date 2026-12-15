@@ -42,11 +42,13 @@ for i in range(50):
     outline.append([1, title, i+1])
     p.insert_text((50, 55), title)
     if i % 2:
-        p.insert_text((50, 100), f'{i+1}. (10 points) {prompt}')
+        p.insert_font(fontname='diamond', fontbuffer=fitz.Font('china-s').buffer)
+        p.insert_text((50, 100), f'2.{i+1} ◆◆', fontname='diamond')
+        p.insert_text((50, 150), prompt)
         p.insert_text((50, 165), '(a) (5 points) State the hypotheses.')
         p.insert_text((50, 205), '(b) (5 points) Justify the conclusion.')
     else:
-        p.insert_text((50, 100), f'Exercise {i+1}.\n{prompt}')
+        p.insert_text((50, 100), f'Practice Problem 2.{i+1} (solution page 51)\n{prompt}')
         p.insert_text((50, 170), 'Solution:\nThis text must not appear inside an exercise.')
 pdf.set_toc(outline)
 pdf.save(sys.argv[1])
@@ -65,12 +67,14 @@ pdf.save(sys.argv[1])
 	defer conn.Close()
 	worker := workers.NewPDFHelper(python, cfg.WorkersDir())
 	defer worker.Close()
+	// A textbook with labelled practice problems should take the local path even with an API key available.
+	cfg.GeminiAPIKey = "fixture-key-never-sent"
+	t.Setenv("GEMINI_MONTHLY_BUDGET_USD", "10")
 	h := NewServer(conn, cfg, nil, worker, llm.NewRouter(cfg)).Handler()
 	for _, name := range []string{"mixed.pdf", "renamed-copy.pdf"} {
 		start := time.Now()
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
-		_ = form.WriteField("course_code", "MATH")
 		_ = form.WriteField("course_title", "Mixed university exercises")
 		if name != "mixed.pdf" {
 			_ = form.WriteField("course_id", "1")
@@ -109,6 +113,14 @@ pdf.save(sys.argv[1])
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+	var code, slug string
+	if err := conn.QueryRow("SELECT code,slug FROM courses WHERE id=1").Scan(&code, &slug); err != nil || code != "" || slug != "mixed-university-exercises" {
+		t.Fatalf("course with upload: code=%q slug=%q (%v)", code, slug, err)
+	}
+	var renderableTypst int
+	if err := conn.QueryRow("SELECT count(*) FROM problem_typst WHERE trim(source)<>''").Scan(&renderableTypst); err != nil || renderableTypst != 0 {
+		t.Fatalf("local imports created Typst fallbacks: %d (%v)", renderableTypst, err)
 	}
 	var exercises, topics, sourcePages, leakedSolutions, paidCalls, documents int
 	if err := conn.QueryRow(`SELECT (SELECT count(*) FROM problems),(SELECT count(*) FROM topics),

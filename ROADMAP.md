@@ -6,6 +6,7 @@ Target December 20–22, 2026. Preserve direct deployment and the existing exerc
 
 - Today opens a study exercise immediately. Edit a course to record its next exam date. Due reviews gain priority, with further weight for a nearby exam. Study accepts self-reports and optional typed work. Results persist across restarts. Assisted work or uncertain correctness can bring a review forward and provides no additional independent evidence.
 - Upload a searchable PDF through the course library. The local scan recognizes labelled statements and conventional exam numbering, preserves source pages, uses PDF bookmarks to place exercises, and skips byte-identical copies even when renamed. Exercises from unstructured PDFs remain available under Practice when there is no reliable topic signal. With Gemini configured, native passages supply the first extraction input, with page images for sparse pages and persistent checkpoints between batches.
+- Exercise statements in Study and Practice prefer real Typst, with the original PDF crop visible for locally extracted exercises. Existing raw-block imports get the same display without rewriting the bank. Course creation only requires a name.
 - Analytics shows the remaining estimated Gemini budget. The default limit is $10 per UTC calendar month. Set `GEMINI_MONTHLY_BUDGET_USD=0` for local-only PDF study and self-assessment. Bank/scorer requests leave some headroom for assessment and tutoring. Unknown prices, ambiguous transport failures and incomplete usage are handled conservatively. Use provider billing to check actual charges and credit eligibility.
 
 ## Verified
@@ -13,6 +14,8 @@ Target December 20–22, 2026. Preserve direct deployment and the existing exerc
 - A 50-page bundle assembled from real [MIT OpenCourseWare 18.06 exams and solutions](https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/resources/exams/) indexed all 19 top-level questions in 0.70 s without bookmarks and 0.69 s with bookmarks on the development machine. No solution-page exercises and no paid calls were recorded in either run. The bookmarked edition produced four topic groups. This checks question boundaries by source page and heading. The crop can end at the first page of a multi-page exercise. Open the source PDF to read the continuation.
 - The automated 50-page generated course fixture checks exercise count, topic reuse, page provenance, exclusion of inline solutions, and renamed duplicate uploads. Tests cover persistent self-assessment, uncertain outcomes, exam priority, due reviews after several days, concurrent Gemini reservations, and zero dispatch at the estimated cap.
 - Go tests and the production frontend build pass. A live local frontend against temporary storage with a zero Gemini budget verified the Start Studying entry, proxied selector, assessment submission, progress update and source PDF. Timing is local wall time for the HTTP upload and background job, excluding preparation of the PDFs.
+
+- A local scan of the 1,105-page CS:APP upload detected 230 labelled practice problems and 177 numbered homework problems in about seven seconds on T480. The PDF outlines supply chapter placement. No model calls were needed. The importer skips narrative references to other questions in this layout. A source link covers continuations beyond the start-page crop.
 
 ## Next
 

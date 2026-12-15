@@ -64,8 +64,9 @@ func reserveGemini(ctx context.Context, conn *sql.DB, req GenerateRequest, model
 	now := time.Now().UTC()
 	var id int64
 	err := conn.QueryRowContext(ctx, `INSERT INTO api_usage_ledger
-		(task_type,model,tier,thinking_level,cost_usd,prefix_hash,course_id,problem_id,attempt_id,created_at)
-		SELECT ?,?,'reserved',?,?,?,?,?,?,? WHERE (`+monthlyUsage+`)+?<=? RETURNING id`,
+		(task_type,model,tier,thinking_level,cost_usd,prefix_hash,course_id,problem_id,attempt_id,created_at,
+		 input_tokens,cached_input_tokens,output_tokens,thinking_tokens,latency_ms)
+		SELECT ?,?,'reserved',?,?,?,?,?,?,?,0,0,0,0,0 WHERE (`+monthlyUsage+`)+?<=? RETURNING id`,
 		req.TaskType, model, thinking, reserve, req.PrefixHash, req.CourseID, req.ProblemID, req.AttemptID,
 		now.Format(time.RFC3339Nano), now.Format("2006-01"), reserve, limit).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -112,11 +112,13 @@ func RunCourseUploadJob(conn *sql.DB, cfg *config.Settings, pdfHelper *workers.P
 
 type prepared struct {
 	coursesync.Document
-	id      int64
-	scan    bool
-	crops   []workers.ExtractedCrop
-	cropErr error
-	err     error
+	id        int64
+	scan      bool
+	localScan bool
+	textbook  bool
+	crops     []workers.ExtractedCrop
+	cropErr   error
+	err       error
 }
 
 // Bound the number of Python interpreters across simultaneous folder imports.
@@ -226,7 +228,23 @@ func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
 	if d.id == 0 {
 		d.Extract(pdf)
 	}
-	if j.local {
+	if ext == ".pdf" {
+		if d.id > 0 {
+			if err := j.conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM course_passages WHERE doc_id=? AND lower(content) LIKE '%practice problem % (solution page %')`, d.id).Scan(&d.textbook); err != nil {
+				return err
+			}
+		} else {
+			for _, page := range d.Pages {
+				text := strings.ToLower(page.Text)
+				if strings.Contains(text, "practice problem ") && strings.Contains(text, " (solution page ") {
+					d.textbook = true
+					break
+				}
+			}
+		}
+	}
+	d.localScan = j.local || d.textbook
+	if d.localScan {
 		if ext != ".pdf" {
 			return nil
 		}
@@ -235,7 +253,7 @@ func (j *folderJob) prepare(d *prepared, pdf *workers.PDFHelper) error {
 			return nil
 		}
 		// A changed file at the same path must not reuse stale screenshots.
-		d.crops, err = pdf.ExtractCrops(d.Path, j.slug, d.SHA256, j.cfg.ResolvedCropsDir(), 1000)
+		d.crops, err = pdf.ExtractCrops(d.Path, j.slug, d.SHA256, j.cfg.ResolvedCropsDir(), 1000, d.textbook)
 		if err != nil {
 			// Store the searchable document even if the PDF worker cannot crop it.
 			d.cropErr = err
@@ -268,12 +286,12 @@ func (j *folderJob) commit(d *prepared, pdf *workers.PDFHelper, fileIdx, totalFi
 	base := filepath.Base(d.Path)
 	n, err := 0, d.cropErr
 	if err == nil {
-		n, err = scanBankWithProgress(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, j.local, d.crops, func(start, end, total int) {
+		n, err = scanBankWithProgress(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, d.localScan, d.crops, func(start, end, total int) {
 			j.progress(.05+.94*float64(fileIdx)/float64(max(totalFiles, 1)), fmt.Sprintf("Analyzing %d of %d · %s (p.%d-%d/%d)", fileIdx+1, totalFiles, base, start, end, total))
 		})
 	}
-	if err != nil && !j.local && strings.EqualFold(filepath.Ext(d.Path), ".pdf") {
-		crops, cropErr := pdf.ExtractCrops(d.Path, j.slug, d.SHA256, j.cfg.ResolvedCropsDir(), 1000)
+	if err != nil && !d.localScan && strings.EqualFold(filepath.Ext(d.Path), ".pdf") {
+		crops, cropErr := pdf.ExtractCrops(d.Path, j.slug, d.SHA256, j.cfg.ResolvedCropsDir(), 1000, d.textbook)
 		if cropErr == nil {
 			localCount, localErr := scanBank(j.conn, j.cfg, pdf, j.router, j.course, j.topic, d.id, j.slug, d.Path, true, crops)
 			n += localCount

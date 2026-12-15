@@ -26,6 +26,15 @@ func TestGeminiBudgetEnforcesAndReconciles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	// Production installations created by the original schema have no token defaults.
+	if _, err := conn.Exec(`ALTER TABLE api_usage_ledger RENAME TO fresh_usage_ledger;
+		CREATE TABLE api_usage_ledger (
+		id INTEGER PRIMARY KEY, task_type TEXT NOT NULL, model TEXT NOT NULL, tier TEXT NOT NULL,
+		thinking_level TEXT NOT NULL, input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL,
+		output_tokens INTEGER NOT NULL, thinking_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, prefix_hash TEXT NOT NULL,
+		course_id INTEGER, problem_id INTEGER, attempt_id INTEGER, latency_ms INTEGER NOT NULL, created_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	var accepted atomic.Int32
 	for range 2 {

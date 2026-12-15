@@ -401,6 +401,8 @@ export default function PracticeArenaPage() {
       );
       setProblem(updated);
       setSubtopicProblems(updated.subtopic_problems || []);
+      setActiveSeconds(0);
+      lastActivityRef.current = Date.now();
       setAnswerText("");
       setRevealedSolution(null);
       await refreshUsage();
@@ -515,7 +517,7 @@ export default function PracticeArenaPage() {
                 <BookOpen size={16}/> Reference sheet <ChevronDown size={14} className={referenceOpen ? "rotate-180" : ""}/>
               </button>}
               <button type="button" className="text-action ml-auto" onClick={handleNewVariant} disabled={variantBusy || submitting}>
-                {variantBusy ? <Loader2 className="animate-spin" size={15}/> : <RefreshCw size={15}/>} New variant
+                {variantBusy ? <Loader2 className="animate-spin" size={15}/> : <RefreshCw size={15}/>} reroll?
               </button>
             </div>
             {problem.subtopic_id && referenceOpen && <div className="mt-4">

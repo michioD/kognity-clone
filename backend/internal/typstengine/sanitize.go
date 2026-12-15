@@ -19,6 +19,7 @@ var (
 	snakeIdentRe   = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b`)
 	unknownVarRe   = regexp.MustCompile(`error:\s*unknown variable:\s*([A-Za-z_][A-Za-z0-9_-]*)`)
 	tempPathNoiseR = regexp.MustCompile(`(?:\.\./)+tmp/kognity-typst-[^/]+/input\.typ:`)
+	singleNewlineR = regexp.MustCompile(`([^\n])\n([^\n])`)
 )
 
 var latexSymbolMap = map[string]string{
@@ -106,7 +107,8 @@ var latexSymbolMap = map[string]string{
 // Sanitize normalizes common LLM/LaTeX mistakes in Typst markup while preserving
 // code fences, inline raw spans, and already-quoted math strings.
 func Sanitize(src string) string {
-	// Convert Markdown-style headings (# Title -> = Title) outside code fences.
+	src = strings.ReplaceAll(src, "\r\n", "\n")
+	// Convert Markdown-style headings (# Title -> = Title) and preserve single line breaks outside code fences.
 	out := transformOutsideCode(src, func(seg string) string {
 		seg = mdHeadingRe.ReplaceAllStringFunc(seg, func(m string) string {
 			sub := mdHeadingRe.FindStringSubmatch(m)
@@ -115,7 +117,16 @@ func Sanitize(src string) string {
 			}
 			return strings.Repeat("=", len(sub[1])) + " " + sub[2]
 		})
-		return transformMathBlocks(seg, sanitizeMathExpr)
+		seg = transformMathBlocks(seg, sanitizeMathExpr)
+		// Typst treats single \n as a space; promote single \n to \n\n so (a), (b), (c) render on separate lines.
+		for {
+			next := singleNewlineR.ReplaceAllString(seg, "$1\n\n$2")
+			if next == seg {
+				break
+			}
+			seg = next
+		}
+		return seg
 	})
 	return out
 }

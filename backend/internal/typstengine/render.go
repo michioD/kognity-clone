@@ -77,7 +77,7 @@ func preamble(theme string) string {
 		ink = "#e2e8f0"
 	}
 	return fmt.Sprintf(
-		"#set page(width: 680pt, height: auto, margin: (x: 4pt, y: 8pt), fill: none)\n#set text(size: 11.5pt, fill: rgb(%q))\n",
+		"#set page(width: 460pt, height: auto, margin: (x: 2pt, y: 6pt), fill: none)\n#set text(size: 13pt, fill: rgb(%q))\n#set par(leading: 0.65em, spacing: 0.75em)\n",
 		ink,
 	)
 }

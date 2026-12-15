@@ -12,11 +12,11 @@ func TestSanitizeHexBinaryAndLaTeX(t *testing.T) {
 	}{
 		{
 			in:   "(a) $0b0010_1101$\n(b) $0b1111_0000$",
-			want: `(a) $mono("0b0010_1101")$` + "\n" + `(b) $mono("0b1111_0000")$`,
+			want: `(a) $mono("0b0010_1101")$` + "\n\n" + `(b) $mono("0b1111_0000")$`,
 		},
 		{
 			in:   "(a) $0x10 + 0x08$\n(b) $0x7FFF0010 - 0x08$",
-			want: `(a) $mono("0x10") + mono("0x08")$` + "\n" + `(b) $mono("0x7FFF0010") - mono("0x08")$`,
+			want: `(a) $mono("0x10") + mono("0x08")$` + "\n\n" + `(b) $mono("0x7FFF0010") - mono("0x08")$`,
 		},
 		{
 			in:   "Binary: $b_7 b_6 b_5 b_4 _ b_3 b_2 b_1 b_0$; Hex: $0-9, A-F$.",
@@ -28,7 +28,7 @@ func TestSanitizeHexBinaryAndLaTeX(t *testing.T) {
 		},
 		{
 			in:   "# Exercise 1\nUse `0x10` in assembly.",
-			want: "= Exercise 1\nUse `0x10` in assembly.",
+			want: "= Exercise 1\n\nUse `0x10` in assembly.",
 		},
 		{
 			in:   `Already quoted $"0x10"$ stays intact`,
